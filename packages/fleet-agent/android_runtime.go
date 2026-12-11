@@ -23,15 +23,21 @@ var (
 // os.Args[1] is the fleet binary path. Shifting os.Args once restores normal
 // CLI parsing while remembering both paths for daemon self-spawning.
 func normalizeLinkerArgs() {
-	os.Args, invokedViaLinker, realSelfPath = stripAndroidLinkerArgs(os.Args)
+	exe, _ := os.Executable()
+	os.Args, invokedViaLinker, realSelfPath = stripAndroidLinkerArgs(os.Args, exe)
 	if invokedViaLinker != "" {
 		_ = os.Setenv("FLEET_ANDROID_LINKER", invokedViaLinker)
 	}
 }
 
-func stripAndroidLinkerArgs(args []string) (cleaned []string, linkerPath, selfPath string) {
-	if len(args) >= 2 && isAndroidLinker(args[0]) && !isCLICommand(args[1]) && args[1] != "--daemon" && args[1] != "daemon" {
-		return args[1:], args[0], args[1]
+func stripAndroidLinkerArgs(args []string, procSelfExe string) (cleaned []string, linkerPath, selfPath string) {
+	if len(args) >= 2 && (isAndroidLinker(args[0]) || isAndroidLinker(procSelfExe)) &&
+		!isCLICommand(args[1]) && args[1] != "--daemon" && args[1] != "daemon" {
+		lp := procSelfExe
+		if !isAndroidLinker(lp) {
+			lp = args[0]
+		}
+		return args[1:], lp, args[1]
 	}
 	return args, "", ""
 }

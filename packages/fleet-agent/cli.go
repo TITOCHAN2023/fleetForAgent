@@ -9,7 +9,6 @@ import (
 	"github.com/TITOCHAN2023/fleetForAgent/internal/pane"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -551,11 +550,10 @@ func writeOfflineStart(hub, token, permit string) error {
 }
 
 func spawnDaemon() error {
-	exe, err := os.Executable()
+	cmd, err := selfCommand("--daemon")
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(exe, "--daemon")
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil

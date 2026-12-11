@@ -32,6 +32,9 @@ type trayMenu struct {
 var tray trayMenu
 
 func linuxHasPanel() bool {
+	if runtime.GOOS == "android" {
+		return false
+	}
 	if runtime.GOOS != "linux" {
 		return true
 	}
@@ -174,7 +177,7 @@ func checkOnly(item *systray.MenuItem, on bool) {
 }
 
 func RequestQuit() {
-	if runtime.GOOS == "linux" && !linuxHasPanel() {
+	if (runtime.GOOS == "linux" || runtime.GOOS == "android") && !linuxHasPanel() {
 		os.Exit(0)
 	}
 	systray.Quit()

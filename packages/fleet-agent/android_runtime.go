@@ -1,0 +1,159 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+var (
+	invokedViaLinker string
+	realSelfPath     string
+)
+
+// normalizeLinkerArgs handles Android/Termux environments where binaries are
+// launched via `/system/bin/linker64 /path/to/fleet <args...>`. Because Go's
+// runtime reads argc/argv directly off the stack, os.Args[0] is linker64 and
+// os.Args[1] is the fleet binary path. Shifting os.Args once restores normal
+// CLI parsing while remembering both paths for daemon self-spawning.
+func normalizeLinkerArgs() {
+	os.Args, invokedViaLinker, realSelfPath = stripAndroidLinkerArgs(os.Args)
+	if invokedViaLinker != "" {
+		_ = os.Setenv("FLEET_ANDROID_LINKER", invokedViaLinker)
+	}
+}
+
+func stripAndroidLinkerArgs(args []string) (cleaned []string, linkerPath, selfPath string) {
+	if len(args) >= 2 && isAndroidLinker(args[0]) && !isCLICommand(args[1]) && args[1] != "--daemon" && args[1] != "daemon" {
+		return args[1:], args[0], args[1]
+	}
+	return args, "", ""
+}
+
+func isAndroidLinker(arg0 string) bool {
+	base := filepath.Base(arg0)
+	return base == "linker64" || base == "linker"
+}
+
+func isHeadlessUnixOS() bool {
+	return runtime.GOOS == "linux" || runtime.GOOS == "android"
+}
+
+func selfCommand(args ...string) (*exec.Cmd, error) {
+	if invokedViaLinker != "" && realSelfPath != "" {
+		full := make([]string, 0, len(args)+1)
+		full = append(full, realSelfPath)
+		full = append(full, args...)
+		return exec.Command(invokedViaLinker, full...), nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	return exec.Command(exe, args...), nil
+}
+
+func initAndroidRuntime() {
+	if osKind() != "android" {
+		return
+	}
+	initAndroidCerts()
+	initAndroidDNS()
+}
+
+func initAndroidCerts() {
+	if os.Getenv("SSL_CERT_FILE") != "" || os.Getenv("SSL_CERT_DIR") != "" {
+		return
+	}
+	var dirs []string
+	for _, d := range []string{"/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"} {
+		if st, err := os.Stat(d); err == nil && st.IsDir() {
+			dirs = append(dirs, d)
+		}
+	}
+	if len(dirs) > 0 {
+		_ = os.Setenv("SSL_CERT_DIR", strings.Join(dirs, ":"))
+		return
+	}
+	if prefix := strings.TrimSpace(os.Getenv("PREFIX")); prefix != "" {
+		cand := filepath.Join(prefix, "etc", "tls", "cert.pem")
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			_ = os.Setenv("SSL_CERT_FILE", cand)
+		}
+	}
+}
+
+func initAndroidDNS() {
+	if _, err := os.Stat("/etc/resolv.conf"); err == nil {
+		return
+	}
+	servers := discoverAndroidDNSServers()
+	if len(servers) == 0 {
+		servers = []string{"1.1.1.1:53", "8.8.8.8:53"}
+	}
+	dialer := &net.Dialer{Timeout: 4 * time.Second}
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			var lastErr error
+			for _, srv := range servers {
+				conn, err := dialer.DialContext(ctx, network, srv)
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			return nil, lastErr
+		},
+	}
+}
+
+func discoverAndroidDNSServers() []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(host string) {
+		host = strings.TrimSpace(host)
+		if host == "" {
+			return
+		}
+		if _, _, err := net.SplitHostPort(host); err != nil {
+			host = net.JoinHostPort(host, "53")
+		}
+		if !seen[host] {
+			seen[host] = true
+			out = append(out, host)
+		}
+	}
+
+	if prefix := strings.TrimSpace(os.Getenv("PREFIX")); prefix != "" {
+		if f, err := os.Open(filepath.Join(prefix, "etc", "resolv.conf")); err == nil {
+			sc := bufio.NewScanner(f)
+			for sc.Scan() {
+				fields := strings.Fields(sc.Text())
+				if len(fields) >= 2 && fields[0] == "nameserver" {
+					add(fields[1])
+				}
+			}
+			_ = f.Close()
+		}
+	}
+
+	for _, prop := range []string{"net.dns1", "net.dns2"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		b, err := exec.CommandContext(ctx, "/system/bin/getprop", prop).Output()
+		cancel()
+		if err == nil {
+			add(string(b))
+		}
+	}
+
+	add("1.1.1.1")
+	add("8.8.8.8")
+	return out
+}

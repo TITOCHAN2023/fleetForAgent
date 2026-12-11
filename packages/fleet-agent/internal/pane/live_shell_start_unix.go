@@ -17,9 +17,10 @@ func liveShellEnv() []string {
 // (tmux default, zellij opt-in, pty emergency). Stdin/stdout/stderr share
 // one PTY master. ECHO is cleared on the master. Completion is PS1.
 func startLiveShell(fp string) (*liveShell, error) {
+	bin, args := shellInvocation(pickShell(), "-il")
 	opts := backend.SpawnOpts{
-		Bin:  pickShell(),
-		Args: []string{"-il"},
+		Bin:  bin,
+		Args: args,
 		Cwd:  userHome(),
 		Env:  liveShellEnv(),
 		Cols: livePtyCols,

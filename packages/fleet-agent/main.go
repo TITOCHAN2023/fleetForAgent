@@ -353,7 +353,7 @@ func (a *Agent) applyEnv(hadCfg bool) {
 	case "0", "false", "no", "off":
 		a.enabled = false
 	default:
-		if runtime.GOOS == "linux" && !hadCfg && strings.TrimSpace(a.hubInput) != "" {
+		if isHeadlessUnixOS() && !hadCfg && strings.TrimSpace(a.hubInput) != "" {
 			a.enabled = true
 		}
 	}
@@ -1223,6 +1223,8 @@ func writeJSON(w http.ResponseWriter, v any) {
 }
 
 func main() {
+	normalizeLinkerArgs()
+	initAndroidRuntime()
 	args := os.Args[1:]
 	if len(args) > 0 && args[0] != "--daemon" && args[0] != "daemon" {
 		os.Exit(runCLI(args))
@@ -1399,7 +1401,7 @@ func main() {
 	}
 	ln, err := listenSettings(addr)
 	if err != nil {
-		if runtime.GOOS == "linux" {
+		if isHeadlessUnixOS() {
 			log.Println("already running")
 			return
 		}
@@ -1419,8 +1421,8 @@ func main() {
 	agent.record(activity.Event{Kind: "device", Phase: "started", Source: "core", Summary: "Fleet Agent started"})
 
 	go settingsNet.serve(ln, roomViewHandler(secureSettingsHandler(mux)))
-	if runtime.GOOS == "linux" {
-		log.Println("linux tray; hub from FLEET_URL + FLEET_TOKEN or", configPath())
+	if isHeadlessUnixOS() {
+		log.Println("headless agent; hub from FLEET_URL + FLEET_TOKEN or", configPath())
 	} else {
 		log.Println("settings", settingsURL())
 	}
@@ -1441,10 +1443,10 @@ func main() {
 	if auto {
 		go func() { _ = agent.connect(hub) }()
 	}
-	if runtime.GOOS != "linux" && (first || !tray.Enabled) {
+	if !isHeadlessUnixOS() && (first || !tray.Enabled) {
 		openBrowser(settingsURL())
 	}
-	if runtime.GOOS == "linux" && first {
+	if isHeadlessUnixOS() && first {
 		log.Println("no hub set: export FLEET_URL and FLEET_TOKEN, then restart")
 	}
 	tray.Run(agent)
@@ -1463,7 +1465,7 @@ func notifyConsent(cmd string) {
 }
 
 func openBrowser(url string) {
-	if runtime.GOOS == "linux" {
+	if isHeadlessUnixOS() {
 		return
 	}
 	var cmd *exec.Cmd

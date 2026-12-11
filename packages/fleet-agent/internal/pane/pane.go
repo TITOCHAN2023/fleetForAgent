@@ -153,6 +153,7 @@ type Pane struct {
 	seq               int
 	stdin             io.WriteCloser
 	cmd               *exec.Cmd
+	killTree          func()
 	handle            sessionHandle
 	audit             hostaudit.Session
 	screen            *vtScreen
@@ -337,6 +338,7 @@ func (s *Supervisor) KillAllLive() {
 		}
 	}
 	var procs []*exec.Cmd
+	var killFns []func()
 	var handles []sessionHandle
 	for _, p := range s.panes {
 		if p == nil {
@@ -346,6 +348,8 @@ func (s *Supervisor) KillAllLive() {
 		if p.handle != nil {
 			handles = append(handles, p.handle)
 			p.handle = nil
+		} else if p.killTree != nil {
+			killFns = append(killFns, p.killTree)
 		} else if p.cmd != nil && p.cmd.Process != nil {
 			procs = append(procs, p.cmd)
 		}
@@ -354,6 +358,9 @@ func (s *Supervisor) KillAllLive() {
 	s.mu.Unlock()
 	for _, h := range handles {
 		h.Destroy()
+	}
+	for _, fn := range killFns {
+		fn()
 	}
 	for _, cmd := range procs {
 		killLiveProcess(cmd.Process)
@@ -390,7 +397,7 @@ func (s *Supervisor) Busy() bool {
 
 func (s *Supervisor) spawnOneshotFor(fingerprint, corr, command string) (*Pane, error) {
 	ctx := context.Background()
-	cmd := exec.CommandContext(ctx, "cmd", "/C", command)
+	cmd := newOneshotCmd(ctx, command)
 	cmd.Env = runCommandEnv()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -407,6 +414,7 @@ func (s *Supervisor) spawnOneshotFor(fingerprint, corr, command string) (*Pane, 
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	killFn, cleanupFn := attachOneshotTree(cmd)
 	p := &Pane{
 		id:          "pane-" + corr,
 		corr:        corr,
@@ -415,6 +423,7 @@ func (s *Supervisor) spawnOneshotFor(fingerprint, corr, command string) (*Pane, 
 		running:     true,
 		stdin:       stdin,
 		cmd:         cmd,
+		killTree:    killFn,
 		lines:       []string{""},
 		stdout:      newStreamBuf(),
 		stderr:      newStreamBuf(),
@@ -422,10 +431,24 @@ func (s *Supervisor) spawnOneshotFor(fingerprint, corr, command string) (*Pane, 
 	s.mu.Lock()
 	s.registerLocked(p)
 	s.mu.Unlock()
-	go drain(p, stdout, "stdout")
-	go drain(p, stderr, "stderr")
+	var drainWG sync.WaitGroup
+	drainWG.Add(2)
 	go func() {
+		defer drainWG.Done()
+		drain(p, stdout, "stdout")
+	}()
+	go func() {
+		defer drainWG.Done()
+		drain(p, stderr, "stderr")
+	}()
+	go func() {
+		// os/exec requires all reads from StdoutPipe/StderrPipe to complete
+		// before Wait() closes the pipes, otherwise trailing output can be lost.
+		drainWG.Wait()
 		err := cmd.Wait()
+		if cleanupFn != nil {
+			cleanupFn()
+		}
 		code := 0
 		if err != nil {
 			code = 1
@@ -615,6 +638,15 @@ func (p *Pane) TypeInput(keys, named string) error {
 			stroke, err := encodeType("", named)
 			if err != nil {
 				return err
+			}
+			if runtime.GOOS == "windows" && (stroke.sigint || stroke.sigquit) {
+				p.mu.Lock()
+				killFn := p.killTree
+				p.mu.Unlock()
+				if killFn != nil {
+					killFn()
+					return nil
+				}
 			}
 			_, err = w.Write(stroke.payload)
 			return err

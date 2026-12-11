@@ -381,3 +381,28 @@ test("bounded plugin tasks prefer RTC and fall back to the Hub unchanged", async
     plugin_id: manifest.id,
   });
 });
+
+test("FLEET_DISABLE_RTC skips RTC signaling and immediately falls back to WS", async () => {
+  const prev = process.env.FLEET_DISABLE_RTC;
+  process.env.FLEET_DISABLE_RTC = "1";
+  try {
+    let called = false;
+    const manager = createRtcManager({
+      hubPost: async () => {
+        called = true;
+        throw new Error("should not call hubPost when RTC is disabled");
+      },
+      token: "unused",
+      operatorId: "operator-1",
+      verifyTokenV1: async () => null,
+      verifyFleetStatement: async () => null,
+      officialPlugin: () => null,
+    });
+    const out = await manager.tryRpc("/v1/run", { device_id: "device-1", command: "echo hi" });
+    assert.deepEqual(out, { handled: false });
+    assert.equal(called, false);
+  } finally {
+    if (prev === undefined) delete process.env.FLEET_DISABLE_RTC;
+    else process.env.FLEET_DISABLE_RTC = prev;
+  }
+});

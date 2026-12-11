@@ -99,7 +99,9 @@ type EnvelopeSink func(context.Context, Envelope) error
 
 func wsEnvelopeSink(c *websocket.Conn) EnvelopeSink {
 	return func(ctx context.Context, env Envelope) error {
-		return wsjson.Write(ctx, c, env)
+		writeCtx, cancel := withWriteTimeout(ctx)
+		defer cancel()
+		return wsjson.Write(writeCtx, c, env)
 	}
 }
 
@@ -546,7 +548,9 @@ func (a *Agent) connect(hub string) error {
 		headers["Authorization"] = []string{auth}
 	}
 
-	c, _, err := websocket.Dial(ctx, wss, &websocket.DialOptions{HTTPHeader: headers})
+	dialCtx, dialCancel := context.WithTimeout(ctx, wsDialTimeout)
+	c, _, err := websocket.Dial(dialCtx, wss, &websocket.DialOptions{HTTPHeader: headers})
+	dialCancel()
 	a.mu.Lock()
 	if err != nil {
 		a.conn = "error"
@@ -699,12 +703,15 @@ func (a *Agent) readLoop(ctx context.Context, c *websocket.Conn) {
 			a.noteHubUpdate(env.Body)
 		case "ask_heartbeat":
 			a.noteHubUpdate(env.Body)
-			if !a.sendPresence(ctx, c) {
-				return
-			}
+			go a.sendPresence(ctx, c)
 		case "ping":
 			a.noteHubUpdate(env.Body)
-			_ = wsjson.Write(ctx, c, Envelope{V: 1, Type: "pong", ID: fmt.Sprintf("%d", time.Now().UnixNano()), Corr: env.ID, T: time.Now().UnixMilli(), Body: map[string]any{}})
+			pingID := env.ID
+			go func() {
+				writeCtx, cancel := withWriteTimeout(ctx)
+				defer cancel()
+				_ = wsjson.Write(writeCtx, c, Envelope{V: 1, Type: "pong", ID: fmt.Sprintf("%d", time.Now().UnixNano()), Corr: pingID, T: time.Now().UnixMilli(), Body: map[string]any{}})
+			}()
 		case "auth_revoked":
 			if a.handleAuthRevoked(c, env) {
 				return
@@ -827,12 +834,17 @@ func (a *Agent) dispatchEnvelope(ctx context.Context, sink EnvelopeSink, env Env
 		if id == "" {
 			id, _ = env.Body["corr"].(string)
 		}
-		a.handleScreen(ctx, sink, env.Corr, id, envelopeFingerprint(env.Body))
+		fp := envelopeFingerprint(env.Body)
+		corr := env.Corr
+		go a.handleScreen(ctx, sink, corr, id, fp)
 	case "list_panes":
-		a.mu.Lock()
-		list := a.panes.List()
-		a.mu.Unlock()
-		_ = sink(ctx, Envelope{V: 1, Type: "panes", ID: fmt.Sprintf("%d", time.Now().UnixNano()), Corr: env.Corr, T: time.Now().UnixMilli(), Body: map[string]any{"panes": list}})
+		corr := env.Corr
+		go func() {
+			a.mu.Lock()
+			list := a.panes.List()
+			a.mu.Unlock()
+			_ = sink(ctx, Envelope{V: 1, Type: "panes", ID: fmt.Sprintf("%d", time.Now().UnixNano()), Corr: corr, T: time.Now().UnixMilli(), Body: map[string]any{"panes": list}})
+		}()
 	case "desktop_screenshot":
 		a.goWork(func() { a.handleDesktopScreenshot(ctx, sink, env) })
 	case "desktop_action":
@@ -1066,12 +1078,7 @@ func resultEnv(corr string, ok bool, code int, stdout, stderr string) Envelope {
 func runCmd(command string) (string, string, int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, "cmd", "/C", command)
-	} else {
-		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", command)
-	}
+	cmd := buildShellCmd(ctx, command)
 	out, err := cmd.CombinedOutput()
 	code := 0
 	if err != nil {

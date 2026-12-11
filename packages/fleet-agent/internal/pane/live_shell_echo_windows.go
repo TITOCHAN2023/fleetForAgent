@@ -8,6 +8,6 @@ func disableMasterEcho(f *os.File) {}
 
 func killLiveProcess(p *os.Process) {
 	if p != nil {
-		_ = p.Kill()
+		killWindowsProcessTree(p.Pid, p)
 	}
 }

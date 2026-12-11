@@ -1,6 +1,18 @@
-const CONNECT_TIMEOUT_MS = 12_000;
 import { operationCorr } from "./operator.mjs";
+const DEFAULT_CONNECT_TIMEOUT_MS = 3_500;
+const RETRY_BACKOFF_MS = 300_000;
 const REPLY_TIMEOUT_MS = 8_000;
+
+function rtcDisabled() {
+  const raw = String(process.env.FLEET_DISABLE_RTC || "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
+
+function connectTimeoutMs() {
+  const raw = Number(process.env.FLEET_RTC_CONNECT_MS);
+  if (Number.isFinite(raw) && raw >= 250 && raw <= 30_000) return Math.floor(raw);
+  return DEFAULT_CONNECT_TIMEOUT_MS;
+}
 const MAX_SESSION_ROWS = 256;
 const ACK_TYPES = new Set(["result", "plugin_result", "desktop"]);
 let peerConnectionCtor;
@@ -153,7 +165,7 @@ class DirectSession {
     this.wake();
   }
 
-  async waitReady(timeoutMs = CONNECT_TIMEOUT_MS, signal) {
+  async waitReady(timeoutMs = connectTimeoutMs(), signal) {
     if (this.open && this.directReady && !this.closed) return;
     await this.waitFor(() => this.open && this.directReady && !this.closed, timeoutMs, signal);
   }
@@ -257,6 +269,7 @@ export function createRtcManager({
 
   async function doEstablish(reference, signal) {
     throwIfAborted(signal);
+    if (rtcDisabled()) return null;
     let deviceId = canonicalDeviceId(reference);
     const existing = sessions.get(deviceId);
     if (existing?.open && existing.directReady && !existing.closed) return existing;
@@ -266,13 +279,13 @@ export function createRtcManager({
     try {
       config = await hubPost("/v1/rtc/config", { device_id: deviceId }, { signal });
     } catch (error) {
-      if (!signal?.aborted) retryAt.set(deviceId, Date.now() + 60_000);
+      if (!signal?.aborted) retryAt.set(deviceId, Date.now() + RETRY_BACKOFF_MS);
       throw error;
     }
     const resolvedId = String(config?.device_id || deviceId).trim();
     if (resolvedId) deviceId = resolvedId;
     if (!config?.available) {
-      retryAt.set(deviceId, Date.now() + 60_000);
+      retryAt.set(deviceId, Date.now() + RETRY_BACKOFF_MS);
       return null;
     }
     const canonical = sessions.get(deviceId);
@@ -295,7 +308,7 @@ export function createRtcManager({
       sessions.set(deviceId, session);
       if (previous) void previous.close();
       await hubPost("/v1/rtc/offer", { device_id: deviceId, sid, offer: offerSdp }, { signal });
-      const deadline = Date.now() + CONNECT_TIMEOUT_MS;
+      const deadline = Date.now() + connectTimeoutMs();
       let ready;
       while (Date.now() < deadline) {
         ready = await hubPost("/v1/rtc/session", { device_id: deviceId, sid }, { signal });
@@ -330,7 +343,8 @@ export function createRtcManager({
         throw new Error("RTC session ticket rejected");
       }
       await abortable(pc.setRemoteDescription({ type: "answer", sdp: ready.answer }), signal);
-      await session.waitReady(CONNECT_TIMEOUT_MS, signal);
+      const remaining = Math.max(100, deadline - Date.now());
+      await session.waitReady(remaining, signal);
       retryAt.delete(deviceId);
       return session;
     } catch (error) {
@@ -352,7 +366,7 @@ export function createRtcManager({
         /* already closed */
       }
       if (sessions.get(deviceId) === session) sessions.delete(deviceId);
-      if (!signal?.aborted) retryAt.set(deviceId, Date.now() + 60_000);
+      if (!signal?.aborted) retryAt.set(deviceId, Date.now() + RETRY_BACKOFF_MS);
       throw error;
     }
   }

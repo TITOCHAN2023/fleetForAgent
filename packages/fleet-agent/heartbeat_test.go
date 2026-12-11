@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -40,5 +41,28 @@ func TestNextHeartbeatAtOnTheHour(t *testing.T) {
 	next := nextHeartbeatAt(after)
 	if next.Before(start) || !next.Before(end) {
 		t.Fatalf("after %s got %s, want [%s, %s)", after, next, start, end)
+	}
+}
+
+func TestWithWriteTimeoutAppliesDefaultDeadline(t *testing.T) {
+	ctx, cancel := withWriteTimeout(context.Background())
+	defer cancel()
+	dl, ok := ctx.Deadline()
+	if !ok {
+		t.Fatal("expected default write deadline")
+	}
+	rem := time.Until(dl)
+	if rem <= 0 || rem > wsWriteTimeout+time.Second {
+		t.Fatalf("unexpected remaining deadline: %v", rem)
+	}
+
+	parent, pCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer pCancel()
+	pDL, _ := parent.Deadline()
+	child, cCancel := withWriteTimeout(parent)
+	defer cCancel()
+	cDL, _ := child.Deadline()
+	if !cDL.Equal(pDL) {
+		t.Fatalf("existing deadline should be preserved: got %v want %v", cDL, pDL)
 	}
 }

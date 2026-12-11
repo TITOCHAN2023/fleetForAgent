@@ -56,7 +56,24 @@ function loadDotEnv(path) {
   }
 }
 
+function loadAgentConfigFallback(path) {
+  try {
+    const cfg = JSON.parse(readFileSync(path, "utf8"));
+    const hub = typeof cfg?.hubInput === "string" ? cfg.hubInput.trim() : "";
+    const tok = typeof cfg?.hubToken === "string" ? cfg.hubToken.trim() : "";
+    if (hub && (process.env.FLEET_URL == null || process.env.FLEET_URL === "")) {
+      process.env.FLEET_URL = hub.includes("://") ? hub : `https://${hub}`;
+    }
+    if (tok && (process.env.FLEET_TOKEN == null || process.env.FLEET_TOKEN === "")) {
+      process.env.FLEET_TOKEN = tok;
+    }
+  } catch {
+    /* optional */
+  }
+}
+
 loadDotEnv(join(homedir(), ".fleet", "mcp.env"));
+loadAgentConfigFallback(join(process.env.FLEET_HOME || join(homedir(), ".fleet-agent"), "config.json"));
 
 const url = (process.env.FLEET_URL || "").replace(/\/$/, "");
 const token = process.env.FLEET_TOKEN || "";

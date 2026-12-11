@@ -4,11 +4,26 @@ package keepalive
 
 import (
 	"log"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 )
+
+func termuxScriptCmd(bin string) *exec.Cmd {
+	linker := strings.TrimSpace(os.Getenv("FLEET_ANDROID_LINKER"))
+	prefix := strings.TrimSpace(os.Getenv("PREFIX"))
+	if linker != "" && prefix != "" && strings.HasPrefix(bin, "/data/") {
+		sh := filepath.Join(prefix, "bin", "sh")
+		if _, err := os.Stat(sh); err == nil {
+			return exec.Command(linker, sh, bin)
+		}
+	}
+	return exec.Command(bin)
+}
 
 // systemd-inhibit --what=idle:sleep is the Linux counterpart of
 // caffeinate -i. On Termux/Android where systemd-inhibit is absent, fall back
@@ -34,7 +49,7 @@ func linuxKeepAlive() {
 		if termuxHeld {
 			termuxHeld = false
 			if unlockBin, err := exec.LookPath("termux-wake-unlock"); err == nil {
-				_ = exec.Command(unlockBin).Run()
+				_ = termuxScriptCmd(unlockBin).Run()
 			}
 		}
 	}
@@ -70,8 +85,11 @@ func linuxKeepAlive() {
 			return
 		}
 		if bin, err := exec.LookPath("termux-wake-lock"); err == nil {
-			if err := exec.Command(bin).Run(); err != nil {
-				log.Printf("keepalive: termux-wake-lock: %v", err)
+			if err := termuxScriptCmd(bin).Run(); err != nil {
+				if !loggedMiss {
+					loggedMiss = true
+					log.Printf("keepalive: termux-wake-lock: %v", err)
+				}
 				return
 			}
 			log.Printf("keepalive: holding wake lock (termux-wake-lock)")

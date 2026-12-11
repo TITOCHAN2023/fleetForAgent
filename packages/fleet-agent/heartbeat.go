@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"time"
@@ -11,8 +12,11 @@ import (
 )
 
 const (
-	livenessEvery = 25 * time.Second
-	pingWait      = 10 * time.Second
+	livenessEvery     = 25 * time.Second
+	pingWait          = 10 * time.Second
+	livenessMaxMisses = 2
+	wsWriteTimeout    = 15 * time.Second
+	wsDialTimeout     = 20 * time.Second
 )
 
 // nextHeartbeatAt picks a random instant in the next clock hour after after.
@@ -50,12 +54,14 @@ func (a *Agent) heartbeatLoop(ctx context.Context, c *websocket.Conn) {
 func (a *Agent) livenessLoop(ctx context.Context, c *websocket.Conn) {
 	t := time.NewTicker(livenessEvery)
 	defer t.Stop()
+	misses := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if !a.livenessPing(ctx, c) {
+			ok, fatal := a.livenessPingAttempt(ctx, c, &misses)
+			if !ok && fatal {
 				return
 			}
 		}
@@ -63,21 +69,48 @@ func (a *Agent) livenessLoop(ctx context.Context, c *websocket.Conn) {
 }
 
 func (a *Agent) livenessPing(ctx context.Context, c *websocket.Conn) bool {
+	misses := livenessMaxMisses - 1
+	ok, _ := a.livenessPingAttempt(ctx, c, &misses)
+	return ok
+}
+
+// livenessPingAttempt runs one bounded WS control ping. A real socket error or
+// cancelled context closes immediately; a single transient ping timeout is
+// tolerated up to livenessMaxMisses consecutive misses so brief host stalls or
+// wireless blips do not flap the device offline.
+func (a *Agent) livenessPingAttempt(ctx context.Context, c *websocket.Conn, misses *int) (ok bool, fatal bool) {
 	a.mu.Lock()
 	live := a.ws == c
 	a.mu.Unlock()
 	if !live {
-		return false
+		return false, true
 	}
 	pingCtx, cancel := context.WithTimeout(ctx, pingWait)
 	err := c.Ping(pingCtx)
 	cancel()
-	if err != nil {
-		a.log("warn", "heartbeat ping: "+err.Error())
-		_ = c.Close(websocket.StatusGoingAway, "heartbeat timeout")
-		return false
+	if err == nil {
+		if misses != nil {
+			*misses = 0
+		}
+		return true, false
 	}
-	return true
+	// If the parent context is done or the error is not a pure ping timeout,
+	// fail fast and let maintain() reconnect immediately.
+	isTimeout := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
+	if isTimeout && misses != nil {
+		*misses++
+		if *misses < livenessMaxMisses {
+			a.mu.Lock()
+			a.log("warn", fmt.Sprintf("heartbeat ping slow (%d/%d): %v", *misses, livenessMaxMisses, err))
+			a.mu.Unlock()
+			return false, false
+		}
+	}
+	a.mu.Lock()
+	a.log("warn", "heartbeat ping: "+err.Error())
+	a.mu.Unlock()
+	_ = c.Close(websocket.StatusGoingAway, "heartbeat timeout")
+	return false, true
 }
 
 func presenceEnvelope() Envelope {
@@ -91,8 +124,13 @@ func presenceEnvelope() Envelope {
 }
 
 func (a *Agent) sendPresence(ctx context.Context, c *websocket.Conn) bool {
-	if err := wsjson.Write(ctx, c, presenceEnvelope()); err != nil {
+	writeCtx, cancel := withWriteTimeout(ctx)
+	err := wsjson.Write(writeCtx, c, presenceEnvelope())
+	cancel()
+	if err != nil {
+		a.mu.Lock()
 		a.log("warn", "heartbeat send: "+err.Error())
+		a.mu.Unlock()
 		_ = c.Close(websocket.StatusGoingAway, "heartbeat send")
 		return false
 	}
@@ -104,4 +142,14 @@ func (a *Agent) reportBeat(ctx context.Context, c *websocket.Conn) bool {
 		return false
 	}
 	return a.sendPresence(ctx, c)
+}
+
+func withWriteTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		return context.WithTimeout(context.Background(), wsWriteTimeout)
+	}
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, wsWriteTimeout)
 }

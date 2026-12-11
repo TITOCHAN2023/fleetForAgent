@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
@@ -12,12 +14,31 @@ import (
 )
 
 const (
-	livenessEvery     = 25 * time.Second
-	pingWait          = 10 * time.Second
-	livenessMaxMisses = 2
-	wsWriteTimeout    = 15 * time.Second
-	wsDialTimeout     = 20 * time.Second
+	livenessEvery        = 25 * time.Second
+	androidLivenessEvery = 60 * time.Second
+	pingWait             = 10 * time.Second
+	livenessMaxMisses    = 2
+	wsWriteTimeout       = 15 * time.Second
+	wsDialTimeout        = 20 * time.Second
 )
+
+func livenessInterval() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("FLEET_PING_INTERVAL")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil {
+			if d < 15*time.Second {
+				return 15 * time.Second
+			}
+			if d > 90*time.Second {
+				return 90 * time.Second
+			}
+			return d
+		}
+	}
+	if osKind() == "android" {
+		return androidLivenessEvery
+	}
+	return livenessEvery
+}
 
 // nextHeartbeatAt picks a random instant in the next clock hour after after.
 // A report at 5:20 schedules the next one somewhere in [6:00, 7:00).
@@ -52,7 +73,7 @@ func (a *Agent) heartbeatLoop(ctx context.Context, c *websocket.Conn) {
 }
 
 func (a *Agent) livenessLoop(ctx context.Context, c *websocket.Conn) {
-	t := time.NewTicker(livenessEvery)
+	t := time.NewTicker(livenessInterval())
 	defer t.Stop()
 	misses := 0
 	for {

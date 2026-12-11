@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -32,7 +33,25 @@ func StartLoop() {
 	go linuxKeepAlive()
 }
 
+func wakeLockDisabled() bool {
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("FLEET_DISABLE_WAKELOCK"))); v == "1" || v == "true" || v == "yes" {
+		return true
+	}
+	if runtime.GOOS == "android" || os.Getenv("TERMUX_VERSION") != "" {
+		v := strings.ToLower(strings.TrimSpace(os.Getenv("FLEET_ANDROID_WAKELOCK")))
+		return v != "1" && v != "true" && v != "yes"
+	}
+	return false
+}
+
 func linuxKeepAlive() {
+	if wakeLockDisabled() {
+		if unlockBin, err := exec.LookPath("termux-wake-unlock"); err == nil {
+			_ = termuxScriptCmd(unlockBin).Run()
+		}
+		log.Printf("keepalive: battery-saver mode (wake-lock disabled; set FLEET_ANDROID_WAKELOCK=1 to enable)")
+		return
+	}
 	var (
 		mu         sync.Mutex
 		cmd        *exec.Cmd

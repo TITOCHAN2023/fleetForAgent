@@ -594,8 +594,12 @@ func (a *Agent) connect(hub string) error {
 
 func (a *Agent) maintain() {
 	backoff := time.Second
+	pollInterval := 500 * time.Millisecond
+	if osKind() == "android" {
+		pollInterval = 5 * time.Second
+	}
 	for {
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(pollInterval)
 		a.mu.Lock()
 		want := a.wantsReconnectLocked()
 		hub := a.hubInput
@@ -1062,8 +1066,11 @@ func (a *Agent) handleScreen(ctx context.Context, sink EnvelopeSink, corr, id st
 
 func (a *Agent) coalesceLoop(ctx context.Context, c *websocket.Conn) {
 	defaultSink := wsEnvelopeSink(c)
+	android := osKind() == "android"
 	tick := time.NewTicker(pane.ScreenInterval)
 	defer tick.Stop()
+	idleTicks := 0
+	backedOff := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -1077,7 +1084,19 @@ func (a *Agent) coalesceLoop(ctx context.Context, c *websocket.Conn) {
 			}
 			p := sup.TakeDirty()
 			if p == nil {
+				if android && !backedOff {
+					idleTicks++
+					if idleTicks >= 8 {
+						tick.Reset(5 * time.Second)
+						backedOff = true
+					}
+				}
 				continue
+			}
+			idleTicks = 0
+			if backedOff {
+				tick.Reset(pane.ScreenInterval)
+				backedOff = false
 			}
 			text, running, code, seq, row, col := sup.PaneSnapshot(p)
 			a.mu.Lock()

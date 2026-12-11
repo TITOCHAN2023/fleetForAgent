@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -134,17 +135,41 @@ func initAndroidDNS() {
 				idx := (start + i) % total
 				conn, err := dialer.DialContext(ctx, network, servers[idx])
 				if err == nil {
-					return &androidDNSConn{
-						Conn:      conn,
-						preferred: &preferred,
-						idx:       idx,
-						total:     total,
-					}, nil
+					return wrapAndroidDNSConn(conn, &preferred, idx, total), nil
 				}
 				lastErr = err
 			}
 			return nil, lastErr
 		},
+	}
+}
+
+func wrapAndroidDNSConn(conn net.Conn, preferred *atomic.Uint32, idx, total uint32) net.Conn {
+	if pc, ok := conn.(net.PacketConn); ok {
+		return &androidDNSPacketConn{
+			Conn:      conn,
+			pc:        pc,
+			preferred: preferred,
+			idx:       idx,
+			total:     total,
+		}
+	}
+	return &androidDNSConn{
+		Conn:      conn,
+		preferred: preferred,
+		idx:       idx,
+		total:     total,
+	}
+}
+
+func recordAndroidDNSRead(preferred *atomic.Uint32, idx, total uint32, n int, err error) {
+	if err == nil && n > 0 {
+		preferred.Store(idx)
+		return
+	}
+	var ne net.Error
+	if err != nil && errors.As(err, &ne) && ne.Timeout() {
+		preferred.CompareAndSwap(idx, (idx+1)%total)
 	}
 }
 
@@ -157,12 +182,32 @@ type androidDNSConn struct {
 
 func (c *androidDNSConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
-	if err != nil {
-		c.preferred.CompareAndSwap(c.idx, (c.idx+1)%c.total)
-	} else if n > 0 {
-		c.preferred.Store(c.idx)
-	}
+	recordAndroidDNSRead(c.preferred, c.idx, c.total, n, err)
 	return n, err
+}
+
+type androidDNSPacketConn struct {
+	net.Conn
+	pc        net.PacketConn
+	preferred *atomic.Uint32
+	idx       uint32
+	total     uint32
+}
+
+func (c *androidDNSPacketConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	recordAndroidDNSRead(c.preferred, c.idx, c.total, n, err)
+	return n, err
+}
+
+func (c *androidDNSPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	n, addr, err := c.pc.ReadFrom(p)
+	recordAndroidDNSRead(c.preferred, c.idx, c.total, n, err)
+	return n, addr, err
+}
+
+func (c *androidDNSPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	return c.pc.WriteTo(p, addr)
 }
 
 func discoverAndroidDNSServers() []string {

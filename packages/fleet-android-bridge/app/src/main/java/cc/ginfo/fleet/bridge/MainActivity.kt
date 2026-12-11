@@ -120,7 +120,12 @@ class MainActivity : Activity() {
             },
         )
 
-        setContentView(ScrollView(this).apply { addView(root) })
+        setContentView(
+            ScrollView(this).apply {
+                fitsSystemWindows = true
+                addView(root)
+            },
+        )
     }
 
     override fun onResume() {

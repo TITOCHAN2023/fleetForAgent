@@ -4,7 +4,6 @@ package main
 
 import (
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"syscall"
@@ -52,11 +51,10 @@ func maybeDaemonize() {
 }
 
 func spawnDaemonChild(stage string, setsid bool) error {
-	exe, err := os.Executable()
+	cmd, err := selfCommand(os.Args[1:]...)
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(exe, os.Args[1:]...)
 	cmd.Dir = "/"
 	cmd.Env = withDaemonStage(os.Environ(), stage)
 	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)

@@ -17,7 +17,8 @@ func (s *Supervisor) spawnOneshotPTY(fingerprint, corr, command string) (*Pane, 
 }
 
 func (s *Supervisor) spawnOneshotPTYObserved(fingerprint, corr, command string, prepare func(*exec.Cmd) (*exec.Cmd, hostaudit.Session, error)) (*Pane, error) {
-	cmd := exec.Command(pickShell(), "-c", command)
+	bin, args := shellInvocation(pickShell(), "-c", command)
+	cmd := exec.Command(bin, args...)
 	if home := userHome(); home != "" {
 		cmd.Dir = home
 	}

@@ -119,7 +119,11 @@ class FleetKeepAliveService : Service() {
 
         fun ensureRunning(ctx: Context) {
             val intent = Intent(ctx, FleetKeepAliveService::class.java).setAction(ACTION_REFRESH)
-            ctx.startForegroundService(intent)
+            try {
+                ctx.startForegroundService(intent)
+            } catch (_: Throwable) {
+                // Ignore background-start restrictions until user opens the app.
+            }
         }
     }
 }

@@ -119,11 +119,23 @@ func pickShell() string {
 	if s := accountLoginShell(); usableShell(s) {
 		return s
 	}
+	if s := strings.TrimSpace(os.Getenv("SHELL")); usableShell(s) {
+		return s
+	}
+	if prefix := strings.TrimSpace(os.Getenv("PREFIX")); prefix != "" {
+		for _, rel := range []string{"bin/bash", "bin/sh"} {
+			if cand := filepath.Join(prefix, rel); usableShell(cand) {
+				return cand
+			}
+		}
+	}
 	if runtime.GOOS == "darwin" && usableShell("/bin/zsh") {
 		return "/bin/zsh"
 	}
-	if usableShell("/bin/bash") {
-		return "/bin/bash"
+	for _, cand := range []string{"/bin/bash", "/bin/sh", "/system/bin/sh"} {
+		if usableShell(cand) {
+			return cand
+		}
 	}
 	return "/bin/sh"
 }

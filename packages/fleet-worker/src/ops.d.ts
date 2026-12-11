@@ -14,7 +14,7 @@ export function banTargetError(
   users?: unknown[],
 ): string;
 export function opsNotFound(kind?: "json" | "html"): Response;
-export function classifyOs(os: unknown): "mac" | "windows" | "linux" | "unknown";
+export function classifyOs(os: unknown): "mac" | "windows" | "linux" | "android" | "unknown";
 export function classifyArch(arch: unknown): "arm64" | "amd64" | "unknown";
 export function freshnessBucket(
   lastSeen: unknown,

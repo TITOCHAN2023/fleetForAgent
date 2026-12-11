@@ -621,7 +621,18 @@ func (a *Agent) maintain() {
 	}
 }
 
+func isAndroidEnv() bool {
+	if runtime.GOOS == "android" {
+		return true
+	}
+	return strings.TrimSpace(os.Getenv("TERMUX_VERSION")) != "" ||
+		strings.TrimSpace(os.Getenv("ANDROID_ROOT")) != ""
+}
+
 func osKind() string {
+	if isAndroidEnv() {
+		return "android"
+	}
 	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 		return runtime.GOOS
 	}
@@ -653,8 +664,20 @@ func deviceName() string {
 	return hostname()
 }
 
+func rtcDisabledByEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("FLEET_DISABLE_RTC"))) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
 func agentCaps() []string {
-	caps := []string{"shell", "pane", "plugins", "rtc_v1", "plugin_peer_session_v1", "operation_recovery_v1"}
+	caps := []string{"shell", "pane", "plugins", "plugin_peer_session_v1", "operation_recovery_v1"}
+	if !rtcDisabledByEnv() {
+		caps = append(caps, "rtc_v1")
+	}
 	if runtime.GOOS != "windows" {
 		caps = append(caps, "live_shell")
 	}

@@ -158,7 +158,12 @@ func (osBackend) Scroll(x, y, dx, dy int) error { return nativeScroll(x, y, dx, 
 func (osBackend) TypeText(text string) error    { return nativeTypeText(text) }
 func (osBackend) Key(spec string) error         { return nativeKey(spec) }
 
-func NewOSBackend() Backend { return osBackend{} }
+func NewOSBackend() Backend {
+	if b := newAndroidBridgeBackend(); b != nil {
+		return b
+	}
+	return osBackend{}
+}
 
 func BlankFrame(img *image.RGBA) bool {
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()

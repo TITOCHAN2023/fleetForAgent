@@ -71,6 +71,7 @@ export function classifyOs(os) {
   if (!s) return "unknown";
   if (s.startsWith("darwin") || s.startsWith("mac")) return "mac";
   if (s.startsWith("win")) return "windows";
+  if (s.startsWith("android")) return "android";
   if (s.startsWith("linux")) return "linux";
   return "unknown";
 }

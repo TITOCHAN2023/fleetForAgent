@@ -850,7 +850,7 @@ func (a *Agent) dispatchEnvelope(ctx context.Context, sink EnvelopeSink, env Env
 	case "desktop_action":
 		a.goWork(func() { a.dispatchInput(ctx, sink, env) })
 	case "plugin":
-		a.goWork(func() { a.handlePlugin(ctx, sink, env) })
+		a.handlePlugin(ctx, sink, env)
 	}
 }
 

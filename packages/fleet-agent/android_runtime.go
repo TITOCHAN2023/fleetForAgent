@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,6 +72,23 @@ func initAndroidRuntime() {
 	}
 	initAndroidCerts()
 	initAndroidDNS()
+	initAndroidHTTPTransport()
+}
+
+func initAndroidHTTPTransport() {
+	tr, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return
+	}
+	baseDialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if network == "tcp" {
+			if conn, err := baseDialer.DialContext(ctx, "tcp4", addr); err == nil {
+				return conn, nil
+			}
+		}
+		return baseDialer.DialContext(ctx, network, addr)
+	}
 }
 
 func initAndroidCerts() {

@@ -1,0 +1,131 @@
+#!/usr/bin/env sh
+# Lightweight CLI bridge for controlling Android via local FleetBridge APK.
+# Talks only to 127.0.0.1:17980 with Bearer token in ~/.fleet-agent/bridge.token.
+set -eu
+
+BRIDGE_URL="${FLEET_ANDROID_BRIDGE:-http://127.0.0.1:17980}"
+TOKEN_FILE="${FLEET_HOME:-$HOME/.fleet-agent}/bridge.token"
+TOKEN="${FLEET_ANDROID_BRIDGE_TOKEN:-}"
+if [ -z "$TOKEN" ] && [ -r "$TOKEN_FILE" ]; then
+  TOKEN="$(tr -d '\r\n' < "$TOKEN_FILE")"
+fi
+if [ -z "$TOKEN" ]; then
+  echo "phone: missing bridge token (copy from Fleet Bridge app to $TOKEN_FILE)" >&2
+  exit 1
+fi
+
+json_str() {
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"
+  else
+    # Pure POSIX fallback: escape backslash, double quote, newline, tab.
+    printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e ':a;N;$!ba;s/\n/\\n/g')"
+  fi
+}
+
+api_get() {
+  curl -fsS -H "Authorization: Bearer $TOKEN" "$BRIDGE_URL$1"
+  printf '\n'
+}
+
+api_post() {
+  curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" --data "$2" "$BRIDGE_URL$1"
+  printf '\n'
+}
+
+cmd="${1:-help}"
+[ $# -gt 0 ] && shift
+
+case "$cmd" in
+  info|health)
+    api_get "/v1/health"
+    ;;
+  ui)
+    limit="${1:-180}"
+    api_get "/v1/ui?limit=$limit"
+    ;;
+  shot|screenshot)
+    out="${1:-/tmp/phone-screen.jpg}"
+    maxw="${2:-1080}"
+    curl -fsS -H "Authorization: Bearer $TOKEN" "$BRIDGE_URL/v1/screenshot?max_w=$maxw&q=82&fmt=jpeg" -o "$out"
+    echo "$out"
+    ;;
+  tap|click)
+    api_post "/v1/action" "{\"type\":\"tap\",\"x\":${1:?x},\"y\":${2:?y},\"count\":${3:-1}}"
+    ;;
+  longpress|long_press)
+    api_post "/v1/action" "{\"type\":\"long_press\",\"x\":${1:?x},\"y\":${2:?y},\"duration_ms\":${3:-650}}"
+    ;;
+  swipe)
+    api_post "/v1/action" "{\"type\":\"swipe\",\"x1\":${1:?x1},\"y1\":${2:?y1},\"x2\":${3:?x2},\"y2\":${4:?y2},\"duration_ms\":${5:-300}}"
+    ;;
+  scroll)
+    api_post "/v1/action" "{\"type\":\"scroll\",\"x\":${1:-0},\"y\":${2:-0},\"dx\":${3:-0},\"dy\":${4:-300}}"
+    ;;
+  type)
+    txt="$(json_str "${1:?text}")"
+    api_post "/v1/action" "{\"type\":\"type\",\"text\":$txt}"
+    ;;
+  key)
+    k="$(json_str "${1:?key}")"
+    api_post "/v1/action" "{\"type\":\"key\",\"key\":$k}"
+    ;;
+  open)
+    pkg="$(json_str "${1:?package}")"
+    api_post "/v1/action" "{\"type\":\"open_app\",\"package\":$pkg}"
+    ;;
+  notify)
+    sub="${1:-list}"
+    [ $# -gt 0 ] && shift
+    case "$sub" in
+      list)
+        api_get "/v1/notifications?limit=${1:-50}"
+        ;;
+      reply)
+        k="$(json_str "${1:?key}")"
+        t="$(json_str "${2:?text}")"
+        api_post "/v1/notifications/reply" "{\"key\":$k,\"text\":$t}"
+        ;;
+      clear)
+        k="$(json_str "${1:-all}")"
+        api_post "/v1/notifications/clear" "{\"key\":$k}"
+        ;;
+      *)
+        echo "usage: phone notify list [limit] | reply <key> <text> | clear [key|all]" >&2
+        exit 2
+        ;;
+    esac
+    ;;
+  clip|clipboard)
+    sub="${1:-get}"
+    [ $# -gt 0 ] && shift
+    case "$sub" in
+      get) api_get "/v1/clipboard" ;;
+      set)
+        t="$(json_str "${1:?text}")"
+        api_post "/v1/clipboard" "{\"text\":$t}"
+        ;;
+      *)
+        echo "usage: phone clip get | set <text>" >&2
+        exit 2
+        ;;
+    esac
+    ;;
+  *)
+    cat <<'EOF'
+Usage: phone <command> [args...]
+  info                                   Battery, lock state, foreground app
+  ui [limit]                             Filtered UI tree JSON (with cx, cy)
+  shot [out.jpg] [max_w]                 Capture screenshot via AccessibilityService
+  tap <x> <y> [count]                    Tap coordinate
+  longpress <x> <y> [ms]                 Long-press coordinate
+  swipe <x1> <y1> <x2> <y2> [ms]         Swipe gesture
+  scroll [x] [y] [dx] [dy]               Scroll (dy>0 scrolls down)
+  type <text>                            Input text (native UTF-8 / CJK)
+  key <home|back|recents|enter|...>      Global/IME key
+  open <package.name>                    Launch Android app
+  notify list [n] | reply <k> <t> | clear [k|all]
+  clip get | set <text>
+EOF
+    ;;
+esac

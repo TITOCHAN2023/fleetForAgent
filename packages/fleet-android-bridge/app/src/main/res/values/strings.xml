@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Fleet Bridge</string>
+    <string name="accessibility_label">Fleet Bridge Control</string>
+    <string name="accessibility_desc">Allows local Fleet agent (127.0.0.1) to capture screenshots, read UI trees, and perform gestures when unpaused.</string>
+    <string name="notification_listener_label">Fleet Bridge Notifications</string>
+</resources>

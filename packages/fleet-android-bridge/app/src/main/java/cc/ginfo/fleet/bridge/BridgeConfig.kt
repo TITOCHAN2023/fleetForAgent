@@ -10,8 +10,10 @@ object BridgeConfig {
     private const val KEY_PAUSED = "paused"
     private const val KEY_ALLOW_LOCKED = "allow_locked"
     private const val KEY_BLOCKLIST = "blocklist"
+    private const val KEY_PUSH_TOKEN = "fcm_push_token"
 
     const val DEFAULT_PORT = 17980
+    const val AGENT_WAKE_PORT = 17890
 
     private val DEFAULT_BLOCKLIST = listOf(
         "com.android.vending",
@@ -78,4 +80,14 @@ object BridgeConfig {
 
     fun blocklistText(ctx: Context): String =
         prefs(ctx).getString(KEY_BLOCKLIST, null) ?: DEFAULT_BLOCKLIST.joinToString("\n")
+
+    fun getPushToken(ctx: Context): String =
+        prefs(ctx).getString(KEY_PUSH_TOKEN, null)?.trim().orEmpty()
+
+    fun setPushToken(ctx: Context, token: String) {
+        val clean = token.trim()
+        if (clean.isNotEmpty()) {
+            prefs(ctx).edit().putString(KEY_PUSH_TOKEN, clean).apply()
+        }
+    }
 }

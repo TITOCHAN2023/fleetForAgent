@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -121,21 +122,47 @@ func initAndroidDNS() {
 	if len(servers) == 0 {
 		servers = []string{"1.1.1.1:53", "8.8.8.8:53"}
 	}
+	var preferred atomic.Uint32
+	total := uint32(len(servers))
 	dialer := &net.Dialer{Timeout: 4 * time.Second}
 	net.DefaultResolver = &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			start := preferred.Load() % total
 			var lastErr error
-			for _, srv := range servers {
-				conn, err := dialer.DialContext(ctx, network, srv)
+			for i := uint32(0); i < total; i++ {
+				idx := (start + i) % total
+				conn, err := dialer.DialContext(ctx, network, servers[idx])
 				if err == nil {
-					return conn, nil
+					return &androidDNSConn{
+						Conn:      conn,
+						preferred: &preferred,
+						idx:       idx,
+						total:     total,
+					}, nil
 				}
 				lastErr = err
 			}
 			return nil, lastErr
 		},
 	}
+}
+
+type androidDNSConn struct {
+	net.Conn
+	preferred *atomic.Uint32
+	idx       uint32
+	total     uint32
+}
+
+func (c *androidDNSConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if err != nil {
+		c.preferred.CompareAndSwap(c.idx, (c.idx+1)%c.total)
+	} else if n > 0 {
+		c.preferred.Store(c.idx)
+	}
+	return n, err
 }
 
 func discoverAndroidDNSServers() []string {

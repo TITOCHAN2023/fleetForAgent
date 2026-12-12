@@ -17,6 +17,7 @@ const (
 	livenessEvery        = 25 * time.Second
 	androidLivenessEvery = 60 * time.Second
 	pingWait             = 10 * time.Second
+	pingRetryDelay       = 5 * time.Second
 	livenessMaxMisses    = 2
 	wsWriteTimeout       = 15 * time.Second
 	wsDialTimeout        = 20 * time.Second
@@ -72,10 +73,18 @@ func (a *Agent) heartbeatLoop(ctx context.Context, c *websocket.Conn) {
 	}
 }
 
+func nextLivenessDelay(base time.Duration, misses int) time.Duration {
+	if misses > 0 && pingRetryDelay < base {
+		return pingRetryDelay
+	}
+	return base
+}
+
 func (a *Agent) livenessLoop(ctx context.Context, c *websocket.Conn) {
-	t := time.NewTicker(livenessInterval())
-	defer t.Stop()
+	base := livenessInterval()
 	misses := 0
+	t := time.NewTimer(base)
+	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -85,6 +94,7 @@ func (a *Agent) livenessLoop(ctx context.Context, c *websocket.Conn) {
 			if !ok && fatal {
 				return
 			}
+			t.Reset(nextLivenessDelay(base, misses))
 		}
 	}
 }

@@ -154,6 +154,9 @@ func cliStatus(args []string) error {
 	fmt.Println("version:", emptyDash(st.AgentVer))
 	fmt.Println("enabled:", st.Enabled)
 	fmt.Println("conn:   ", st.Conn)
+	if st.Route != "" {
+		fmt.Println("route:  ", st.Route)
+	}
 	fmt.Println("permit: ", st.Permit)
 	fmt.Println("device: ", st.DeviceID)
 	fmt.Println("hub:    ", emptyDash(st.HubInput))

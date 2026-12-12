@@ -231,6 +231,27 @@ func verifyChallenge(pub *rsa.PublicKey, aud, kid, nonce, sigB64 string) bool {
 }
 
 func highSecAuthorization(ctx context.Context, wss, tok string) (string, error) {
+	routes := resolveHubRoutes(wss, effectiveProxyMode(""), "")
+	var lastErr error
+	for _, route := range routes {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		client, tr := newHubHTTPClient(route, 15*time.Second)
+		auth, err := highSecAuthorizationWithClient(ctx, wss, tok, client)
+		tr.CloseIdleConnections()
+		if err == nil {
+			return auth, nil
+		}
+		lastErr = err
+		if strings.Contains(err.Error(), "HIGH_SEC:") || ctx.Err() != nil {
+			return "", err
+		}
+	}
+	return "", lastErr
+}
+
+func highSecAuthorizationWithClient(ctx context.Context, wss, tok string, client *http.Client) (string, error) {
 	tok = strings.TrimSpace(tok)
 	if tok == "" {
 		return "", nil
@@ -261,15 +282,23 @@ func highSecAuthorization(ctx context.Context, wss, tok string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
+	if client == nil {
+		var tr *http.Transport
+		client, tr = newHubHTTPClient(hubRoute{source: "direct"}, 15*time.Second)
+		defer tr.CloseIdleConnections()
+	}
 	res, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("Hub challenge request failed: %w", err)
 	}
 	defer res.Body.Close()
-	// A restart, proxy failure or rate limit is not evidence of a bad key.
-	// Keep normal reconnect backoff; only genuine HIGH_SEC errors are terminal.
-	if res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500 {
+	// A restart, proxy failure, auth-required proxy, timeout, or rate limit is
+	// not evidence of a bad key. Keep normal reconnect/failover backoff; only
+	// genuine HIGH_SEC errors from the Hub are terminal.
+	if res.StatusCode == http.StatusProxyAuthRequired ||
+		res.StatusCode == http.StatusRequestTimeout ||
+		res.StatusCode == http.StatusTooManyRequests ||
+		res.StatusCode >= 500 {
 		return "", fmt.Errorf("Hub challenge temporarily unavailable (HTTP %d)", res.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
@@ -281,7 +310,10 @@ func highSecAuthorization(ctx context.Context, wss, tok string) (string, error) 
 		if res.StatusCode == http.StatusOK {
 			return "", fmt.Errorf("invalid Hub challenge response: %w", err)
 		}
-		return "", fmt.Errorf("%s", highSecHandshake)
+		// Non-JSON 4xx responses (e.g., corporate proxy 403/400 HTML pages,
+		// captive portals, or WAF challenges) are transient network/proxy
+		// failures, not proof of a Hub key mismatch.
+		return "", fmt.Errorf("Hub challenge rejected by network/proxy (HTTP %d)", res.StatusCode)
 	}
 	if res.StatusCode != http.StatusOK {
 		if chal.Error != "" {

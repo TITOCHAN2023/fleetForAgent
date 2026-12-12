@@ -66,3 +66,18 @@ func TestWithWriteTimeoutAppliesDefaultDeadline(t *testing.T) {
 		t.Fatalf("existing deadline should be preserved: got %v want %v", cDL, pDL)
 	}
 }
+
+func TestNextLivenessDelayFastReprobe(t *testing.T) {
+	if got := nextLivenessDelay(25*time.Second, 0); got != 25*time.Second {
+		t.Fatalf("healthy delay = %v, want 25s", got)
+	}
+	if got := nextLivenessDelay(25*time.Second, 1); got != pingRetryDelay {
+		t.Fatalf("miss retry delay = %v, want %v", got, pingRetryDelay)
+	}
+	if got := nextLivenessDelay(60*time.Second, 1); got != pingRetryDelay {
+		t.Fatalf("android miss retry delay = %v, want %v", got, pingRetryDelay)
+	}
+	if got := nextLivenessDelay(2*time.Second, 1); got != 2*time.Second {
+		t.Fatalf("short base delay should not increase: got %v want 2s", got)
+	}
+}

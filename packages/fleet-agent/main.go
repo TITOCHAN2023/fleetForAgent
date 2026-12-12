@@ -131,6 +131,7 @@ type State struct {
 	AgentVer        string             `json:"agentVer"`
 	WSS             string             `json:"wss"`
 	Conn            string             `json:"conn"`
+	Route           string             `json:"route,omitempty"`
 	Error           string             `json:"error"`
 	HostAuditHealth []hostaudit.Health `json:"host_audit_health,omitempty"`
 	ActivityError   string             `json:"activity_error,omitempty"`
@@ -171,6 +172,9 @@ type Agent struct {
 	deviceID                 string
 	wss                      string
 	conn                     string
+	proxyMode                string
+	lastRouteKey             string
+	routeLabel               string
 	err                      string
 	logs                     []LogLine
 	pending                  *Pending
@@ -208,6 +212,7 @@ type Agent struct {
 	updateSig                versionSignal
 	policyBlocked            func(string) bool
 	relaySink                EnvelopeSink
+	routeResolver            func(targetWSS, proxyMode, stickyKey string) []hubRoute
 }
 
 func (a *Agent) log(level, msg string) {
@@ -238,6 +243,7 @@ func (a *Agent) snapshot() State {
 		AgentVer:   agentVersion,
 		WSS:        a.wss,
 		Conn:       a.conn,
+		Route:      a.routeLabel,
 		Error:      a.err,
 		Logs:       logs,
 		Pending:    pending,
@@ -281,14 +287,18 @@ func (a *Agent) commandBlocked(command string) bool {
 }
 
 func (a *Agent) save() {
-	b, _ := json.MarshalIndent(map[string]any{
+	cfg := map[string]any{
 		"enabled":    a.enabled,
 		"permit":     a.permit,
 		"hubInput":   a.hubInput,
 		"hubToken":   a.hubToken,
 		"deviceId":   a.deviceID,
 		"autoUpdate": a.autoUpdate,
-	}, "", "  ")
+	}
+	if strings.TrimSpace(a.proxyMode) != "" {
+		cfg["proxy"] = strings.TrimSpace(a.proxyMode)
+	}
+	b, _ := json.MarshalIndent(cfg, "", "  ")
 	_ = os.WriteFile(a.cfgPath, b, 0o600)
 }
 
@@ -308,6 +318,7 @@ func (a *Agent) load() {
 		HubInput   string `json:"hubInput"`
 		HubToken   string `json:"hubToken"`
 		DeviceID   string `json:"deviceId"`
+		Proxy      string `json:"proxy"`
 		AutoUpdate *bool  `json:"autoUpdate"`
 	}
 	a.autoUpdate = false
@@ -317,6 +328,7 @@ func (a *Agent) load() {
 		a.hubInput = cfg.HubInput
 		a.hubToken = cfg.HubToken
 		a.deviceID = cfg.DeviceID
+		a.proxyMode = strings.TrimSpace(cfg.Proxy)
 		if cfg.AutoUpdate != nil {
 			a.autoUpdate = *cfg.AutoUpdate
 		}
@@ -520,49 +532,95 @@ func (a *Agent) connect(hub string) error {
 		tok = os.Getenv("FLEET_HUB_TOKEN")
 	}
 	deviceID := a.deviceID
+	proxyMode := effectiveProxyMode(a.proxyMode)
+	stickyRoute := a.lastRouteKey
 	a.mu.Unlock()
 	claims, _ := verifyTokenV1(tok)
 
-	headers := map[string][]string{
-		"X-Fleet-Proto": {"1"},
-		"X-Device-Id":   {deviceID},
-		"X-Device-Name": {deviceName()},
-		"X-Device-Os":   {osKind()},
+	resolveRoutes := a.routeResolver
+	if resolveRoutes == nil {
+		resolveRoutes = resolveHubRoutes
 	}
-	auth, err := highSecAuthorization(ctx, wss, tok)
-	if err != nil {
-		a.mu.Lock()
-		if strings.Contains(err.Error(), "HIGH_SEC:") {
+	routes := resolveRoutes(wss, proxyMode, stickyRoute)
+	var (
+		c          *websocket.Conn
+		usedRoute  hubRoute
+		connectErr error
+	)
+	for i, route := range routes {
+		if ctx.Err() != nil {
+			connectErr = ctx.Err()
+			break
+		}
+		challengeClient, challengeTr := newHubHTTPClient(route, 15*time.Second)
+		auth, err := highSecAuthorizationWithClient(ctx, wss, tok, challengeClient)
+		challengeTr.CloseIdleConnections()
+		if err != nil {
+			connectErr = err
+			if strings.Contains(err.Error(), "HIGH_SEC:") || ctx.Err() != nil {
+				break
+			}
+			if i+1 < len(routes) {
+				a.mu.Lock()
+				a.log("warn", fmt.Sprintf("route %s failed (%v); trying %s", route.label(), err, routes[i+1].label()))
+				a.mu.Unlock()
+			}
+			continue
+		}
+
+		headers := map[string][]string{
+			"X-Fleet-Proto": {"1"},
+			"X-Device-Id":   {deviceID},
+			"X-Device-Name": {deviceName()},
+			"X-Device-Os":   {osKind()},
+		}
+		if auth != "" {
+			headers["Authorization"] = []string{auth}
+		}
+
+		wsClient, wsTr := newHubHTTPClient(route, 0)
+		dialCtx, dialCancel := context.WithTimeout(ctx, wsDialTimeout)
+		conn, _, dialErr := websocket.Dial(dialCtx, wss, &websocket.DialOptions{
+			HTTPHeader: headers,
+			HTTPClient: wsClient,
+		})
+		dialCancel()
+		if dialErr == nil {
+			c = conn
+			usedRoute = route
+			connectErr = nil
+			break
+		}
+		wsTr.CloseIdleConnections()
+		connectErr = dialErr
+		if ctx.Err() != nil {
+			break
+		}
+		if i+1 < len(routes) {
+			a.mu.Lock()
+			a.log("warn", fmt.Sprintf("route %s failed (%v); trying %s", route.label(), dialErr, routes[i+1].label()))
+			a.mu.Unlock()
+		}
+	}
+
+	a.mu.Lock()
+	if connectErr != nil {
+		if strings.Contains(connectErr.Error(), "HIGH_SEC:") {
 			a.conn = "auth_failed"
 		} else {
 			a.conn = "error"
 		}
-		a.err = err.Error()
+		a.err = connectErr.Error()
 		a.log("error", a.err)
 		a.save()
 		a.mu.Unlock()
 		a.pushUI()
-		return err
-	}
-	if auth != "" {
-		headers["Authorization"] = []string{auth}
-	}
-
-	dialCtx, dialCancel := context.WithTimeout(ctx, wsDialTimeout)
-	c, _, err := websocket.Dial(dialCtx, wss, &websocket.DialOptions{HTTPHeader: headers})
-	dialCancel()
-	a.mu.Lock()
-	if err != nil {
-		a.conn = "error"
-		a.err = err.Error()
-		a.log("error", a.err)
-		a.save()
-		a.mu.Unlock()
-		a.pushUI()
-		return err
+		return connectErr
 	}
 	c.SetReadLimit(256 << 10)
 	a.ws = c
+	a.lastRouteKey = usedRoute.key()
+	a.routeLabel = usedRoute.label()
 	if claims != nil {
 		a.authKid = claims.Kid
 	} else {
@@ -570,7 +628,11 @@ func (a *Agent) connect(hub string) error {
 	}
 	a.authRevoked = false
 	a.conn = "online"
-	a.log("info", "online id="+deviceID)
+	if usedRoute.isDirect() {
+		a.log("info", "online id="+deviceID)
+	} else {
+		a.log("info", fmt.Sprintf("online id=%s via %s", deviceID, usedRoute.label()))
+	}
 	a.save()
 	hello := Envelope{V: 1, Type: "hello", ID: fmt.Sprintf("%d", time.Now().UnixNano()), T: time.Now().UnixMilli(), Body: map[string]any{
 		"os":        osKind(),

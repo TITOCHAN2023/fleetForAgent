@@ -2994,9 +2994,8 @@ export class DeviceDO implements DurableObject {
     }
 
     if (url.pathname === "/plugin-peer-session-push" && request.method === "POST") {
-      const sockets = this.ctx.getWebSockets();
-      if (sockets.length === 0) return json({ error: "offline" }, 409);
-      const ws = sockets[0]!;
+      const ws = this.getOpenSocket();
+      if (!ws) return json({ error: "offline" }, 409);
       const att = (ws.deserializeAttachment() ?? {}) as WsAttachment;
       if (!normalizeCaps(att.caps).includes(PEER_SESSION_PROTOCOL)) {
         return json({ error: "unsupported", code: "UNSUPPORTED_CAP" }, 409);
@@ -3052,7 +3051,14 @@ export class DeviceDO implements DurableObject {
       if (deliveryState === "acked") return json({ ok: true, acknowledged: true });
       if (deliveryState === "full")
         return json({ error: "peer delivery dedupe backpressure" }, 409);
-      ws.send(JSON.stringify(envelope(type, JSON.parse(encoded) as Record<string, unknown>)));
+      if (
+        !this.sendToActive(
+          ws,
+          JSON.stringify(envelope(type, JSON.parse(encoded) as Record<string, unknown>)),
+        )
+      ) {
+        return json({ error: "offline" }, 409);
+      }
       return json({ ok: true, replay: deliveryState === "pending" });
     }
 
@@ -3088,7 +3094,13 @@ export class DeviceDO implements DurableObject {
       const pair = new WebSocketPair();
       this.ctx.acceptWebSocket(pair[1]);
       for (const extra of this.ctx.getWebSockets()) {
-        if (extra !== pair[1]) extra.close(1012, "replaced");
+        if (extra !== pair[1]) {
+          try {
+            extra.close(1012, "replaced");
+          } catch {
+            // Already closed.
+          }
+        }
       }
       pair[1].serializeAttachment({
         deviceId: id,
@@ -3105,9 +3117,8 @@ export class DeviceDO implements DurableObject {
     }
 
     if (url.pathname === "/rtc-offer" && request.method === "POST") {
-      const sockets = this.ctx.getWebSockets();
-      if (sockets.length === 0) return json({ error: "offline" }, 409);
-      const ws = sockets[0]!;
+      const ws = this.getOpenSocket();
+      if (!ws) return json({ error: "offline" }, 409);
       const att = (ws.deserializeAttachment() ?? {}) as WsAttachment;
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const sid = String(body.sid ?? "");
@@ -3138,16 +3149,21 @@ export class DeviceDO implements DurableObject {
         exp: now + RTC_SIGNAL_TTL_MS,
       };
       await this.putDeviceExpiry(`rtc:${sid}`, row, row.exp);
-      ws.send(
-        JSON.stringify(
-          envelope("rtc_offer", {
-            sid,
-            offer,
-            operator_id: operatorId,
-            stun_urls: Array.isArray(body.stun_urls) ? body.stun_urls : [],
-          }),
-        ),
-      );
+      if (
+        !this.sendToActive(
+          ws,
+          JSON.stringify(
+            envelope("rtc_offer", {
+              sid,
+              offer,
+              operator_id: operatorId,
+              stun_urls: Array.isArray(body.stun_urls) ? body.stun_urls : [],
+            }),
+          ),
+        )
+      ) {
+        return json({ error: "offline" }, 409);
+      }
       return json({ sid, status: "offered" });
     }
 
@@ -3180,8 +3196,8 @@ export class DeviceDO implements DurableObject {
           )
         : null;
       if (!row || !sameRtcOwner(row, body)) return json({ ok: true });
-      for (const ws of this.ctx.getWebSockets()) {
-        ws.send(JSON.stringify(envelope("rtc_cancel", { sid })));
+      for (const ws of this.getOpenSockets()) {
+        this.safeSend(ws, JSON.stringify(envelope("rtc_cancel", { sid })));
       }
       await this.deleteDeviceExpiry(`rtc:${sid}`);
       return json({ ok: true });
@@ -3213,11 +3229,16 @@ export class DeviceDO implements DurableObject {
       try { corr = body.request_id == null ? crypto.randomUUID() : await operationCorr(fp, body.request_id); }
       catch { return json({ error: "request_id must be a UUID" }, 400); }
       await this.claimSession(fp, corr);
-      ws.send(
-        JSON.stringify(
-          envelope("run", withFingerprint({ command: body.command, mode: "pane", ...(body.request_id != null ? { request_id: body.request_id } : {}) }, fp), corr),
-        ),
-      );
+      if (
+        !this.sendToActive(
+          ws,
+          JSON.stringify(
+            envelope("run", withFingerprint({ command: body.command, mode: "pane", ...(body.request_id != null ? { request_id: body.request_id } : {}) }, fp), corr),
+          ),
+        )
+      ) {
+        return json({ error: "offline" }, 409);
+      }
       const waitMs = clampHubWaitMs(body.wait_ms);
       if (waitMs <= 0) return json({ corr, status: "running" });
       const row = await this.resultWaiters.wait(corr, waitMs, request.signal);
@@ -3236,7 +3257,9 @@ export class DeviceDO implements DurableObject {
         { status: "pending" },
         Date.now() + DEVICE_ACTIVE_SESSION_TTL_MS,
       );
-      ws.send(JSON.stringify(envelope("plugin", body, corr)));
+      if (!this.sendToActive(ws, JSON.stringify(envelope("plugin", body, corr)))) {
+        return json({ error: "offline" }, 409);
+      }
       return json({ corr, status: "pending" });
     }
 
@@ -3265,29 +3288,32 @@ export class DeviceDO implements DurableObject {
       const fp = deviceFingerprint(request, body.fingerprint);
       const resolved = await this.resolveSession(fp, body.corr);
       if (resolved.drop) return json({ ok: true, status: "typed" });
-      ws.send(
-        JSON.stringify(
-          envelope(
-            "type",
-            withFingerprint({ keys: body.keys, key: body.key, corr: resolved.corr }, fp),
+      if (
+        !this.sendToActive(
+          ws,
+          JSON.stringify(
+            envelope(
+              "type",
+              withFingerprint({ keys: body.keys, key: body.key, corr: resolved.corr }, fp),
+            ),
           ),
-        ),
-      );
+        )
+      ) {
+        return json({ error: "offline" }, 409);
+      }
       return json({ ok: true, status: "typed" });
     }
 
     if (url.pathname === "/screen") {
-      const sockets = this.ctx.getWebSockets();
       const ticket = url.searchParams.get("corr") ?? "";
       const fp = deviceFingerprint(request);
       const resolved = await this.resolveSession(fp, ticket);
       if (resolved.drop || !resolved.corr) return json({ status: "empty", screen: null });
       const corr = resolved.corr;
-      if (sockets.length) {
-        sockets[0]!.send(
-          JSON.stringify(envelope("read_screen", withFingerprint({ corr }, fp), corr)),
-        );
-      }
+      this.sendToActive(
+        null,
+        JSON.stringify(envelope("read_screen", withFingerprint({ corr }, fp), corr)),
+      );
       const owned =
         (await this.getDeviceExpiry<Record<string, unknown>>(
           `screen:${corr}`,
@@ -3297,9 +3323,9 @@ export class DeviceDO implements DurableObject {
     }
 
     if (url.pathname === "/panes" && request.method === "POST") {
-      const sockets = this.ctx.getWebSockets();
-      if (sockets.length === 0) return json({ panes: [] });
-      sockets[0]!.send(JSON.stringify(envelope("list_panes", {})));
+      if (!this.sendToActive(null, JSON.stringify(envelope("list_panes", {})))) {
+        return json({ panes: [] });
+      }
       return json({ ok: true, status: "asked" });
     }
 
@@ -3326,8 +3352,8 @@ export class DeviceDO implements DurableObject {
       if (resolved.drop || !resolved.corr) return json({ status: "pending" });
       const corr = resolved.corr;
       if (!isHubResultDone(await this.readStoredResult(corr))) {
-        for (const ws of this.ctx.getWebSockets()) {
-          ws.send(JSON.stringify(envelope("get_result", withFingerprint({ corr }, fp), corr)));
+        for (const ws of this.getOpenSockets()) {
+          this.safeSend(ws, JSON.stringify(envelope("get_result", withFingerprint({ corr }, fp), corr)));
         }
       }
       const waitMs = clampHubWaitMs(url.searchParams.get("wait_ms"));
@@ -3352,7 +3378,9 @@ export class DeviceDO implements DurableObject {
       if (gap) return json(gap, 409);
       const corr = crypto.randomUUID();
       const pending = this.waitDesktop(corr, desktopWaitBudgetMs(type, plan.body));
-      ws.send(JSON.stringify(envelope(type, plan.body ?? {}, corr)));
+      if (!this.sendToActive(ws, JSON.stringify(envelope(type, plan.body ?? {}, corr)))) {
+        return json({ error: "offline" }, 409);
+      }
       const got = await pending;
       if (!got) return json(DESKTOP_TIMEOUT_BODY, 409);
       return json(got);
@@ -3369,7 +3397,9 @@ export class DeviceDO implements DurableObject {
       const id = body.device_id || att.deviceId || "unknown";
       const waitMs = clampHeartbeatWaitMs(body.wait_ms);
       const pending = this.waitNextBeat(waitMs);
-      ws.send(JSON.stringify(envelope("ask_heartbeat", updateAdvert(this.env))));
+      if (!this.sendToActive(ws, JSON.stringify(envelope("ask_heartbeat", updateAdvert(this.env))))) {
+        return json({ error: "offline" }, 409);
+      }
       const got = await pending;
       if (!got) return json({ error: "no heartbeat" }, 409);
       const res = await this.fleet().fetch(
@@ -3473,7 +3503,7 @@ export class DeviceDO implements DurableObject {
       }
       this.sleeping = true;
       await this.ctx.storage.put("sleeping", true);
-      ws.send(JSON.stringify(envelope("sleep_ok", {}, parsed.id)));
+      this.safeSend(ws, JSON.stringify(envelope("sleep_ok", {}, parsed.id)));
       return;
     }
 
@@ -3547,7 +3577,7 @@ export class DeviceDO implements DurableObject {
       row.answer = answer;
       row.ticket = value.statement;
       await this.putDeviceExpiry(`rtc:${sid}`, row, row.exp);
-      ws.send(JSON.stringify(envelope("rtc_ticket", { sid, statement: value.device_statement })));
+      this.safeSend(ws, JSON.stringify(envelope("rtc_ticket", { sid, statement: value.device_statement })));
       return;
     }
 
@@ -3592,7 +3622,7 @@ export class DeviceDO implements DurableObject {
         return;
       }
       this.noteBeat();
-      ws.send(JSON.stringify(envelope("pong", updateAdvert(this.env), parsed.id)));
+      this.safeSend(ws, JSON.stringify(envelope("pong", updateAdvert(this.env), parsed.id)));
       return;
     }
 
@@ -3707,7 +3737,28 @@ export class DeviceDO implements DurableObject {
     await this.ctx.storage.setAlarm(next);
   }
 
-  async webSocketClose(ws: WebSocket) {
+  async webSocketClose(ws: WebSocket, code?: number, reason?: string) {
+    try {
+      // 1005 and 1006 report a close without a code. They cannot be sent back:
+      // close() would throw and leave the socket half open.
+      const echo = typeof code === "number" && (code === 1000 || (code >= 3000 && code <= 4999));
+      ws.close(echo ? code : 1000, reason || "closed");
+    } catch {
+      // Already closed.
+    }
+    await this.releaseClosedSocket(ws);
+  }
+
+  async webSocketError(ws: WebSocket, _error: unknown) {
+    try {
+      ws.close(1011, "error");
+    } catch {
+      // Already closed.
+    }
+    await this.releaseClosedSocket(ws);
+  }
+
+  private async releaseClosedSocket(ws: WebSocket) {
     const att = (ws.deserializeAttachment() ?? {}) as {
       deviceId?: string;
       name?: string;
@@ -3752,8 +3803,8 @@ export class DeviceDO implements DurableObject {
   }
 
   private async ensureDeviceSocket(timeoutMs = 10_000): Promise<WebSocket | null> {
-    const sockets = this.ctx.getWebSockets();
-    if (sockets.length > 0) return sockets[0]!;
+    const open = this.getOpenSocket();
+    if (open) return open;
     if (!this.env.FCM_SERVICE_ACCOUNT_JSON) return null;
     const wake = await this.ctx.storage.get<{
       provider?: string;
@@ -3793,12 +3844,70 @@ export class DeviceDO implements DurableObject {
       }
     }
 
-    const already = this.ctx.getWebSockets();
-    if (already.length > 0) {
+    const already = this.getOpenSocket();
+    if (already) {
       if (resolver) this.wakeWaiters.delete(resolver);
-      return already[0]!;
+      return already;
     }
     return await wait;
+  }
+
+  private isSocketOpen(ws: WebSocket): boolean {
+    // WebSocket.OPEN === 1 in workerd & standard WebSocket API.
+    const state = (ws as { readyState?: number }).readyState;
+    return state === undefined || state === 1;
+  }
+
+  private getOpenSockets(): WebSocket[] {
+    const raw = this.ctx.getWebSockets();
+    const open: WebSocket[] = [];
+    // Prefer newest sockets first so a freshly reconnected session wins over a
+    // closing predecessor still draining its close handshake.
+    for (let i = raw.length - 1; i >= 0; i -= 1) {
+      const ws = raw[i]!;
+      if (this.isSocketOpen(ws)) {
+        open.push(ws);
+      } else {
+        try {
+          ws.close(1000, "cleanup");
+        } catch {
+          // Already closed.
+        }
+      }
+    }
+    return open;
+  }
+
+  private getOpenSocket(): WebSocket | null {
+    return this.getOpenSockets()[0] ?? null;
+  }
+
+  private safeSend(ws: WebSocket, payload: string): boolean {
+    if (!this.isSocketOpen(ws)) return false;
+    try {
+      ws.send(payload);
+      return true;
+    } catch {
+      try {
+        ws.close(1011, "send failed");
+      } catch {
+        // Already closed.
+      }
+      return false;
+    }
+  }
+
+  private sendToActive(preferred: WebSocket | null, payload: string): boolean {
+    if (preferred && this.safeSend(preferred, payload)) {
+      return true;
+    }
+    for (const ws of this.getOpenSockets()) {
+      if (ws === preferred) continue;
+      if (this.safeSend(ws, payload)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private fleet() {
@@ -3814,7 +3923,8 @@ export class DeviceDO implements DurableObject {
       !att.deviceId ||
       !normalizeCaps(att.caps).includes(PEER_SESSION_PROTOCOL)
     ) {
-      ws.send(
+      this.safeSend(
+        ws,
         JSON.stringify(
           envelope("peer_session_update", {
             session_id: sessionId,
@@ -3835,7 +3945,8 @@ export class DeviceDO implements DurableObject {
     const reservation = await reservePeerSession(this.fleet(), att.userId, sessionId);
     if (!reservation.ok) {
       const value = (await reservation.json().catch(() => ({}))) as Record<string, unknown>;
-      ws.send(
+      this.safeSend(
+        ws,
         JSON.stringify(
           envelope("peer_session_update", {
             session_id: sessionId,
@@ -3869,7 +3980,8 @@ export class DeviceDO implements DurableObject {
       value.session && typeof value.session === "object"
         ? (value.session as Record<string, unknown>)
         : null;
-    ws.send(
+    this.safeSend(
+      ws,
       JSON.stringify(
         envelope("peer_session_update", {
           session_id: sessionId,

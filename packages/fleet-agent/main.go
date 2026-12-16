@@ -687,7 +687,7 @@ func agentCaps() []string {
 		caps = append(caps, "live_shell")
 	}
 	if desktop.Supported() {
-		caps = append(caps, "computer_use")
+		caps = append(caps, "computer_use", "desktop_batch")
 	}
 	return caps
 }

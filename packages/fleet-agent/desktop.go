@@ -113,18 +113,30 @@ func (a *Agent) handleDesktopScreenshot(ctx context.Context, sink EnvelopeSink, 
 }
 
 func (a *Agent) handleDesktopBatch(ctx context.Context, sink EnvelopeSink, env Envelope) {
-	a.sendDesktop(ctx, sink, env.Corr, a.desktopBatchBody(env.Body))
+	result := a.desktopBatchBody(env.Body, func(step map[string]any, delivered bool) {
+		a.auditDesktopInput(ctx, env.Corr, step, delivered)
+	})
+	a.sendDesktop(ctx, sink, env.Corr, result)
 }
 
 func (a *Agent) handleDesktopAction(ctx context.Context, sink EnvelopeSink, env Envelope) {
 	result := a.desktopActionBody(env.Body)
-	if action := strings.ToLower(strings.TrimSpace(desktop.AsString(env.Body["action"]))); action != "wait" {
-		delivered, _ := result["ok"].(bool)
-		a.hostAuditSink(ctx)(hostaudit.Event{Kind: "input_delivery", Phase: "observed", Corr: env.Corr, Operation: action, Evidence: "desktop_backend_return", Details: map[string]any{"delivered": delivered, "subsequent_effect_causality": false, "target_context_available": false}})
-		a.hostAuditSink(ctx)(hostaudit.Event{Kind: "target_context", Phase: "observed", Corr: env.Corr, Evidence: "requested_frame_context", Details: map[string]any{"frame_id": desktop.AsString(env.Body["frame_id"]), "process_target_verified": false, "subsequent_effect_causality": false}})
-		a.hostAuditSink(ctx)(hostaudit.Event{Kind: "coverage", Phase: "gap", Corr: env.Corr, Evidence: "backend_health", Reason: "desktop_causality_unavailable"})
-	}
+	delivered, _ := result["ok"].(bool)
+	a.auditDesktopInput(ctx, env.Corr, env.Body, delivered)
 	a.sendDesktop(ctx, sink, env.Corr, result)
+}
+
+// auditDesktopInput records one input step in the host audit log. A wait sends
+// no input, so it is not recorded.
+func (a *Agent) auditDesktopInput(ctx context.Context, corr string, step map[string]any, delivered bool) {
+	action := strings.ToLower(strings.TrimSpace(desktop.AsString(step["action"])))
+	if action == "wait" {
+		return
+	}
+	emit := a.hostAuditSink(ctx)
+	emit(hostaudit.Event{Kind: "input_delivery", Phase: "observed", Corr: corr, Operation: action, Evidence: "desktop_backend_return", Details: map[string]any{"delivered": delivered, "subsequent_effect_causality": false, "target_context_available": false}})
+	emit(hostaudit.Event{Kind: "target_context", Phase: "observed", Corr: corr, Evidence: "requested_frame_context", Details: map[string]any{"frame_id": desktop.AsString(step["frame_id"]), "process_target_verified": false, "subsequent_effect_causality": false}})
+	emit(hostaudit.Event{Kind: "coverage", Phase: "gap", Corr: corr, Evidence: "backend_health", Reason: "desktop_causality_unavailable"})
 }
 
 func (a *Agent) desktopScreenshotBody(corr string, body map[string]any) map[string]any {
@@ -216,8 +228,15 @@ func (a *Agent) frameBodyFromCapture(corr string, img *image.RGBA, info desktop.
 	return out
 }
 
-// desktopBatchMax caps how many actions one batch runs.
-const desktopBatchMax = 40
+const (
+	// desktopBatchMax caps how many actions one batch runs.
+	desktopBatchMax = 40
+	// desktopBatchDeadline bounds the steps of one batch. With the final
+	// settle (<= desktopSettleMax) and transport it stays under the hub's
+	// DESKTOP_BATCH_WAIT_MAX_MS (90s), so the reply arrives before the hub
+	// gives up on it.
+	desktopBatchDeadline = 70 * time.Second
+)
 
 // desktopBatchBody runs a sequence of actions locally and returns one
 // screenshot (or the first failing step). This is the main latency win: the
@@ -227,7 +246,9 @@ const desktopBatchMax = 40
 // x, y, text, key, motion, ...), plus optional per-step "until" (none|change|
 // stable; default none) and "settle_ms" to pause/watch between steps. A
 // top-level motion/frame_id applies to steps that omit their own.
-func (a *Agent) desktopBatchBody(body map[string]any) map[string]any {
+//
+// onStep, if set, is told about every step that was attempted.
+func (a *Agent) desktopBatchBody(body map[string]any, onStep func(step map[string]any, delivered bool)) map[string]any {
 	raw, ok := body["actions"].([]any)
 	if !ok || len(raw) == 0 {
 		return desktop.Fail("bad_request", "fleet: actions required (non-empty array)")
@@ -248,8 +269,21 @@ func (a *Agent) desktopBatchBody(body map[string]any) map[string]any {
 	a.mu.Lock()
 	be := a.desktopIO()
 	a.mu.Unlock()
+
+	total := len(steps)
+	fail := func(res map[string]any, at, ran int) map[string]any {
+		res["batch_failed_at"] = at
+		res["batch_ran"] = ran
+		res["batch_total"] = total
+		a.attachPostActionShot(res, body)
+		return res
+	}
 	start := time.Now()
+	deadline := start.Add(desktopBatchDeadline)
 	for i, m := range steps {
+		if !time.Now().Before(deadline) {
+			return fail(desktop.Fail("batch_deadline", fmt.Sprintf("fleet: batch ran out of time after %d steps", i)), i, i)
+		}
 		if m["motion"] == nil && defMotion != "" {
 			m["motion"] = defMotion
 		}
@@ -257,43 +291,74 @@ func (a *Agent) desktopBatchBody(body map[string]any) map[string]any {
 			m["frame_id"] = defFrame // only the first step is tied to the model's frame
 		}
 		delete(m, "return_screenshot")
-		res := a.desktopActionBody(m)
-		if ok, _ := res["ok"].(bool); !ok {
-			res["batch_failed_at"] = i
-			res["batch_ran"] = i
-			res["batch_total"] = len(steps)
-			a.attachPostActionShot(res, body)
-			return res
+
+		mode, limit := batchStepWatch(m)
+		if limit > time.Until(deadline) {
+			limit = time.Until(deadline)
 		}
-		until := strings.ToLower(strings.TrimSpace(desktop.AsString(m["until"])))
-		if settleMs, has := desktop.IntFrom(m["settle_ms"]); has && settleMs > 0 {
-			limit := time.Duration(settleMs) * time.Millisecond
-			if limit > desktopSettleMax {
-				limit = desktopSettleMax
+		// "change" and "settle" compare against the screen just before this
+		// step, not the frame the model saw: earlier steps may have changed it.
+		var base *desktop.Sig
+		if mode == "change" || mode == "settle" {
+			sig, err := captureSig(be)
+			if err != nil {
+				return fail(desktop.MapErr(err), i, i)
 			}
-			mode := "settle"
-			if until == "change" || until == "stable" {
-				mode = until
-			}
-			if _, err := a.watchScreen(be, mode, limit); err != nil {
-				out := desktop.Fail("capture_failed", "fleet: "+err.Error())
-				out["batch_failed_at"] = i
-				return out
-			}
-		} else if until == "change" || until == "stable" {
-			if _, err := a.watchScreen(be, until, desktopSettleMax); err != nil {
-				out := desktop.Fail("capture_failed", "fleet: "+err.Error())
-				out["batch_failed_at"] = i
-				return out
-			}
+			base = sig
+		}
+
+		// The whole batch is one action against the rate limit.
+		res := a.desktopStepBody(m, i == 0)
+		delivered, _ := res["ok"].(bool)
+		if onStep != nil {
+			onStep(m, delivered)
+		}
+		if !delivered {
+			return fail(res, i, i)
+		}
+		if mode == "" || limit <= 0 {
+			continue
+		}
+		if _, err := a.watchScreen(be, mode, limit, base); err != nil {
+			return fail(desktop.MapErr(err), i, i+1)
 		}
 	}
-	out := map[string]any{"ok": true, "status": "ok", "code": "", "error": "", "batch_ran": len(steps), "batch_total": len(steps), "action_ms": time.Since(start).Milliseconds()}
+	out := map[string]any{"ok": true, "status": "ok", "code": "", "error": "", "batch_ran": total, "batch_total": total, "action_ms": time.Since(start).Milliseconds()}
 	a.attachPostActionShot(out, body)
 	return out
 }
 
+// batchStepWatch says how a batch step waits for the screen after it ran:
+// settle_ms > 0 watches up to that long (mode from until, else "settle");
+// until alone watches up to desktopSettleMax. "" means no watch.
+func batchStepWatch(step map[string]any) (string, time.Duration) {
+	until := strings.ToLower(strings.TrimSpace(desktop.AsString(step["until"])))
+	if until != "change" && until != "stable" {
+		until = ""
+	}
+	if ms, has := desktop.IntFrom(step["settle_ms"]); has && ms > 0 {
+		limit := time.Duration(ms) * time.Millisecond
+		if limit > desktopSettleMax {
+			limit = desktopSettleMax
+		}
+		if until == "" {
+			return "settle", limit
+		}
+		return until, limit
+	}
+	if until != "" {
+		return until, desktopSettleMax
+	}
+	return "", 0
+}
+
 func (a *Agent) desktopActionBody(body map[string]any) map[string]any {
+	return a.desktopStepBody(body, true)
+}
+
+// desktopStepBody runs one action. countRate=false skips the per-second
+// action limit (later steps of a batch, which counted once as a whole).
+func (a *Agent) desktopStepBody(body map[string]any, countRate bool) map[string]any {
 	action := strings.ToLower(strings.TrimSpace(desktop.AsString(body["action"])))
 	if action == "" {
 		return desktop.Fail("bad_request", "fleet: action required")
@@ -344,7 +409,7 @@ func (a *Agent) desktopActionBody(body map[string]any) map[string]any {
 		a.pushUI()
 		return desktop.Consent()
 	}
-	if rateLimited(&a.actTimes, time.Now(), 20, time.Second) {
+	if countRate && rateLimited(&a.actTimes, time.Now(), 20, time.Second) {
 		a.mu.Unlock()
 		return desktop.Fail("rate_limited", "fleet: action rate limited")
 	}
@@ -449,16 +514,34 @@ type watchResult struct {
 	frames  int
 }
 
+// captureSig grabs one frame and returns its tile signature.
+func captureSig(be desktop.Backend) (*desktop.Sig, error) {
+	img, _, err := be.Capture()
+	if err != nil {
+		return nil, err
+	}
+	if img == nil {
+		return nil, desktop.Err("capture_failed", "fleet: empty capture")
+	}
+	sig := desktop.Signature(img)
+	return &sig, nil
+}
+
+// lastSigCopy is the signature of the frame the model last saw, or nil.
+func (a *Agent) lastSigCopy() *desktop.Sig {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.lastSig == nil {
+		return nil
+	}
+	cp := *a.lastSig
+	return &cp
+}
+
 // watchScreen polls captures. mode "settle": changed-then-stable or quiet;
 // "change": first change; "stable": two consecutive near-identical captures.
-func (a *Agent) watchScreen(be desktop.Backend, mode string, limit time.Duration) (watchResult, error) {
-	a.mu.Lock()
-	var base *desktop.Sig
-	if a.lastSig != nil {
-		cp := *a.lastSig
-		base = &cp
-	}
-	a.mu.Unlock()
+// "changed" is measured against base (nil: never changed).
+func (a *Agent) watchScreen(be desktop.Backend, mode string, limit time.Duration, base *desktop.Sig) (watchResult, error) {
 	start := time.Now()
 	var res watchResult
 	var prev *desktop.Sig
@@ -466,6 +549,9 @@ func (a *Agent) watchScreen(be desktop.Backend, mode string, limit time.Duration
 		img, info, err := be.Capture()
 		if err != nil {
 			return res, err
+		}
+		if img == nil {
+			return res, desktop.Err("capture_failed", "fleet: empty capture")
 		}
 		sig := desktop.Signature(img)
 		res.img, res.info, res.frames = img, info, res.frames+1
@@ -520,7 +606,7 @@ func (a *Agent) attachPostActionShot(out map[string]any, body map[string]any) {
 		mergeShot(out, shot)
 		return
 	}
-	res, err := a.watchScreen(be, "settle", settle)
+	res, err := a.watchScreen(be, "settle", settle, a.lastSigCopy())
 	if err != nil {
 		out["screenshot_error"] = err.Error()
 		return

@@ -328,7 +328,7 @@ func TestDesktopBatchRunsAllAndReturnsOneShot(t *testing.T) {
 			map[string]any{"action": "type", "text": "hi"},
 			map[string]any{"action": "key", "key": "Return"},
 		},
-	})
+	}, nil)
 	if ok, _ := res["ok"].(bool); !ok {
 		t.Fatalf("batch failed: %v", res)
 	}
@@ -350,7 +350,7 @@ func TestDesktopBatchStopsAtStaleFrame(t *testing.T) {
 	res := a.desktopBatchBody(map[string]any{
 		"frame_id": "wrong",
 		"actions":  []any{map[string]any{"action": "left_click", "x": 1, "y": 1}},
-	})
+	}, nil)
 	if res["code"] != "stale_frame" {
 		t.Fatalf("code=%v want stale_frame", res["code"])
 	}
@@ -368,5 +368,83 @@ func TestWatchSignatureDetectsChange(t *testing.T) {
 	b := solid(640, 360, color.RGBA{R: 200, G: 200, B: 200, A: 255})
 	if d := desktop.Diff(sa, desktop.Signature(b)); d.Changed < 100 {
 		t.Fatalf("full repaint only changed %d tiles", d.Changed)
+	}
+}
+
+func TestDesktopBatchCountsOnceAgainstRateLimit(t *testing.T) {
+	f := &fakeDesk{}
+	a := &Agent{enabled: true, permit: PermitAllow, backend: f}
+	a.desktopScreenshotBody("f0", map[string]any{})
+	steps := make([]any, 30)
+	for i := range steps {
+		steps[i] = map[string]any{"action": "key", "key": "Tab"}
+	}
+	attempted := 0
+	res := a.desktopBatchBody(map[string]any{"motion": "instant", "settle_ms": 0, "actions": steps}, func(map[string]any, bool) { attempted++ })
+	if ok, _ := res["ok"].(bool); !ok {
+		t.Fatalf("batch failed: %v", res)
+	}
+	if len(f.keys) != 30 || attempted != 30 {
+		t.Fatalf("keys=%d attempted=%d, want 30 each", len(f.keys), attempted)
+	}
+}
+
+// typeRepaints changes the screen on every TypeText; other input leaves it alone.
+type typeRepaints struct{ fakeDesk }
+
+func (f *typeRepaints) TypeText(text string) error {
+	f.img = solid(640, 360, color.RGBA{R: uint8(len(f.typed) * 50), G: 200, B: 10, A: 255})
+	return f.fakeDesk.TypeText(text)
+}
+
+func TestDesktopBatchUntilChangeComparesAgainstPreviousStep(t *testing.T) {
+	f := &typeRepaints{}
+	a := &Agent{enabled: true, permit: PermitAllow, backend: f}
+	a.desktopScreenshotBody("f0", map[string]any{})
+	start := time.Now()
+	res := a.desktopBatchBody(map[string]any{"motion": "instant", "settle_ms": 0, "actions": []any{
+		map[string]any{"action": "type", "text": "url"},
+		// Return does not repaint: the watch must wait out settle_ms instead
+		// of seeing the typed text as the change.
+		map[string]any{"action": "key", "key": "Return", "until": "change", "settle_ms": 300},
+	}}, nil)
+	if ok, _ := res["ok"].(bool); !ok {
+		t.Fatalf("batch failed: %v", res)
+	}
+	if waited := time.Since(start); waited < 250*time.Millisecond {
+		t.Fatalf("until:change returned after %v: compared against the stale frame", waited)
+	}
+}
+
+type nilCapture struct{ fakeDesk }
+
+func (f *nilCapture) Capture() (*image.RGBA, desktop.DisplayInfo, error) {
+	return nil, desktop.DisplayInfo{}, nil
+}
+
+func TestWatchScreenNilCaptureIsAnError(t *testing.T) {
+	a := &Agent{enabled: true, permit: PermitAllow}
+	if _, err := a.watchScreen(&nilCapture{}, "settle", 100*time.Millisecond, nil); err == nil {
+		t.Fatal("nil capture should be an error, not a panic or success")
+	}
+}
+
+func TestDesktopBatchWatchFailureReportsProgress(t *testing.T) {
+	f := &fakeDesk{}
+	a := &Agent{enabled: true, permit: PermitAllow, backend: f}
+	a.desktopScreenshotBody("f0", map[string]any{})
+	res := a.desktopBatchBody(map[string]any{"motion": "instant", "actions": []any{
+		map[string]any{"action": "key", "key": "a"},
+		map[string]any{"action": "key", "key": "b", "until": "stable"},
+	}}, func(step map[string]any, _ bool) {
+		if step["key"] == "b" {
+			f.captureErr = desktop.Err("capture_failed", "fleet: gone")
+		}
+	})
+	if ok, _ := res["ok"].(bool); ok {
+		t.Fatalf("want failure, got %v", res)
+	}
+	if res["batch_failed_at"] != 1 || res["batch_ran"] != 2 || res["batch_total"] != 2 {
+		t.Fatalf("progress fields wrong: %v", res)
 	}
 }

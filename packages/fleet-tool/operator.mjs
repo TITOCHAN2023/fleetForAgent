@@ -679,7 +679,7 @@ export function buildTools() {
           duration_ms: { type: "number", description: "For wait: how long to pause. For confirm: the veto countdown window (default 1500, max 15000)." },
           frame_id: { type: "string" },
           return_screenshot: { type: "boolean", description: "Default true: after the action, wait settle_ms and return a fresh screenshot (same fields as desktop_screenshot, with a new frame_id) in this result. No separate desktop_screenshot call needed. unchanged:true means the screen did not change." },
-          settle_ms: { type: "number", description: "Wait before the post-action screenshot. Default 300, max 5000." },
+          settle_ms: { type: "number", description: "Longest wait for the screen to settle before the post-action screenshot (returns early once it stops changing). Default 1500, max 10000." },
           motion: { type: "string", description: "Pointer animation: fast (default, ~0.2s click), instant (no animation), human (slow visible path, for people watching)." },
           max_width: { type: "number", description: "Long-edge cap for the post-action screenshot." },
           max_height: { type: "number" },

@@ -39,13 +39,15 @@ import {
 } from "./device-catalog.mjs";
 import { handleOpsRoute, isOpsAdmin } from "./ops.mjs";
 import {
-  DESKTOP_WAIT_MS,
+  DESKTOP_BATCH_CAP,
   advertisedUpdate,
   agentVerFromBody,
   archFromBody,
   clampHeartbeatWaitMs,
   computerPublic,
+  desktopWaitBudgetMs,
   hasComputerUse,
+  hasDesktopBatch,
   normalizeCaps,
   normalizePermit,
   unsupportedCapBody,
@@ -3007,19 +3009,22 @@ export class DeviceDO implements DurableObject {
       if (!Array.isArray(att.caps)) {
         return json({ error: "not ready", code: "NOT_READY" }, 409);
       }
-      if (!hasComputerUse({ caps: att.caps })) {
-        return json(unsupportedCapBody({ agentVer: att.agentVer ?? "", os: att.os ?? "" }), 409);
+      const agentRow = { caps: att.caps, agentVer: att.agentVer ?? "", os: att.os ?? "" };
+      if (!hasComputerUse(agentRow)) {
+        return json(unsupportedCapBody(agentRow), 409);
       }
       const plan = (await request.json()) as { type?: string; body?: Record<string, unknown> };
       const type =
         plan.type === "desktop_action" || plan.type === "desktop_batch"
           ? plan.type
           : "desktop_screenshot";
+      if (type === "desktop_batch" && !hasDesktopBatch(agentRow)) {
+        // Older agents silently drop the unknown envelope; fail fast instead
+        // of making the caller wait out the whole batch budget.
+        return json(unsupportedCapBody(agentRow, DESKTOP_BATCH_CAP), 409);
+      }
       const corr = crypto.randomUUID();
-      const actionCount = Array.isArray(plan.body?.actions) ? (plan.body!.actions as unknown[]).length : 1;
-      const waitMs =
-        type === "desktop_batch" ? Math.min(90_000, DESKTOP_WAIT_MS + 3_000 * actionCount) : DESKTOP_WAIT_MS;
-      const pending = this.waitDesktop(corr, waitMs);
+      const pending = this.waitDesktop(corr, desktopWaitBudgetMs(type, plan.body));
       ws.send(JSON.stringify(envelope(type, plan.body ?? {}, corr)));
       const got = await pending;
       if (!got) return json({ error: "timeout", code: "TIMEOUT" }, 409);

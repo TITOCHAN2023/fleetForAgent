@@ -786,6 +786,30 @@ test("desktop_screenshot 409s without computer_use and sends no WS frame", async
   assert.equal(dev.inbox.length, before);
 });
 
+test("desktop_batch 409s fast on an agent without the desktop_batch cap", async (t) => {
+  const hub = createHub();
+  t.after(() => hub.close());
+  const { http, ws: wsUrl } = await listen(hub);
+  const dev = connectDevice(wsUrl, { id: "cu-old" });
+  t.after(() => dev.ws.close());
+  await dev.opened;
+  await waitType(dev.inbox, "hello_ok");
+  dev.ws.send(
+    JSON.stringify({ v: 1, type: "hello", id: "h1", t: Date.now(), body: { os: "linux", caps: ["shell", "computer_use"] } }),
+  );
+  const t0 = Date.now();
+  while (Date.now() - t0 < 1000) {
+    const listed = await post(http, "/v1/list_computers", {});
+    if (listed.json.computers.find((c) => c.id === "cu-old")?.caps?.includes("computer_use")) break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const res = await post(http, "/v1/desktop_batch", { device_id: "cu-old", actions: [{ action: "key", key: "Tab" }] });
+  assert.equal(res.status, 409);
+  assert.equal(res.json.code, "UNSUPPORTED_CAP");
+  assert.equal(res.json.missing, "desktop_batch");
+  assert.equal(dev.inbox.some((m) => m.type === "desktop_batch"), false);
+});
+
 test("desktop_screenshot waits for a desktop reply and does not hang when mute", async (t) => {
   const hub = createHub({ desktopWaitMs: 800 });
   t.after(() => hub.close());

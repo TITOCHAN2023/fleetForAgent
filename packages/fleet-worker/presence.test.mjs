@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
   DEFAULT_UPDATE_BASE,
+  DESKTOP_BATCH_WAIT_MAX_MS,
   DESKTOP_WAIT_MS,
   HEARTBEAT_WAIT_DEFAULT_MS,
   HEARTBEAT_WAIT_MAX_MS,
@@ -13,6 +14,8 @@ import {
   archFromBody,
   checksumsURL,
   clampHeartbeatWaitMs,
+  desktopWaitBudgetMs,
+  hasDesktopBatch,
   computerPublic,
   hasComputerUse,
   joinCaps,
@@ -185,4 +188,36 @@ test("heartbeat wait is short so an offline or mute client cannot hang the hub",
   assert.equal(clampHeartbeatWaitMs(0), HEARTBEAT_WAIT_DEFAULT_MS);
   assert.equal(clampHeartbeatWaitMs(80), 80);
   assert.equal(clampHeartbeatWaitMs(60_000), HEARTBEAT_WAIT_MAX_MS);
+});
+
+test("desktop wait budget covers the agent's holds and settle watches", () => {
+  assert.equal(desktopWaitBudgetMs("desktop_screenshot", {}), DESKTOP_WAIT_MS);
+  // plain action without a screenshot: unchanged
+  assert.equal(desktopWaitBudgetMs("desktop_action", { action: "left_click" }), DESKTOP_WAIT_MS);
+  // post-action screenshot: default settle 1.5s, capped at 10s
+  assert.equal(desktopWaitBudgetMs("desktop_action", { action: "key", return_screenshot: true }), DESKTOP_WAIT_MS + 1_500);
+  assert.equal(desktopWaitBudgetMs("desktop_action", { action: "key", return_screenshot: true, settle_ms: 60_000 }), DESKTOP_WAIT_MS + 10_000);
+  // confirm countdown up to 15s, wait up to 5s
+  assert.equal(desktopWaitBudgetMs("desktop_action", { action: "confirm", duration_ms: 10_000 }), DESKTOP_WAIT_MS + 10_000);
+  assert.equal(desktopWaitBudgetMs("desktop_action", { action: "confirm", duration_ms: 99_000 }), DESKTOP_WAIT_MS + 15_000);
+  assert.equal(desktopWaitBudgetMs("desktop_action", { action: "wait", duration_ms: 99_000 }), DESKTOP_WAIT_MS + 5_000);
+  // batch: 3s per step + per-step watch + final settle
+  assert.equal(
+    desktopWaitBudgetMs("desktop_batch", { settle_ms: 0, actions: [{ action: "key", key: "Return", until: "change" }] }),
+    DESKTOP_WAIT_MS + 3_000 + 10_000,
+  );
+  assert.equal(
+    desktopWaitBudgetMs("desktop_batch", { actions: [{ action: "key", settle_ms: 500 }] }),
+    DESKTOP_WAIT_MS + 1_500 + 3_000 + 500,
+  );
+  const many = Array.from({ length: 40 }, () => ({ action: "key", until: "stable" }));
+  assert.equal(desktopWaitBudgetMs("desktop_batch", { actions: many }), DESKTOP_BATCH_WAIT_MAX_MS);
+  // the hub can pass its own base
+  assert.equal(desktopWaitBudgetMs("desktop_screenshot", {}, 800), 800);
+});
+
+test("desktop_batch needs its own cap", () => {
+  assert.equal(hasDesktopBatch({ caps: ["computer_use", "desktop_batch"] }), true);
+  assert.equal(hasDesktopBatch({ caps: ["computer_use"] }), false);
+  assert.equal(unsupportedCapBody({}, "desktop_batch").missing, "desktop_batch");
 });

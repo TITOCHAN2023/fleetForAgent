@@ -18,7 +18,9 @@ import {
   agentVerFromBody,
   clampHeartbeatWaitMs,
   computerPublic,
+  desktopWaitBudgetMs,
   hasComputerUse,
+  hasDesktopBatch,
   normalizeCaps,
   normalizePermit,
   unsupportedCapBody,
@@ -505,6 +507,12 @@ export function createHub({
         write(res, 409, unsupportedCapBody(row));
         return;
       }
+      if (url.pathname.endsWith("desktop_batch") && !hasDesktopBatch(row)) {
+        // Older agents silently drop the unknown envelope; fail fast instead
+        // of making the caller wait out the whole batch budget.
+        write(res, 409, unsupportedCapBody(row, "desktop_batch"));
+        return;
+      }
       const plan =
         url.pathname.endsWith("desktop_screenshot") || body.action === "screenshot"
           ? { type: "desktop_screenshot", body: { max_width: body.max_width, max_height: body.max_height } }
@@ -533,11 +541,7 @@ export function createHub({
               },
             };
       const corr = randomUUID();
-      const waitMs =
-        plan.type === "desktop_batch"
-          ? Math.min(90_000, desktopWaitMs + 3_000 * (Array.isArray(body.actions) ? body.actions.length : 1))
-          : desktopWaitMs;
-      const pending = waitDesktop(corr, waitMs);
+      const pending = waitDesktop(corr, desktopWaitBudgetMs(plan.type, plan.body, desktopWaitMs));
       live.send(JSON.stringify(envelope(plan.type, plan.body, corr)));
       const got = await pending;
       if (!got) {

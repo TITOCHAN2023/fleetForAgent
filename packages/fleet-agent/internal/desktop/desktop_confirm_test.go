@@ -63,3 +63,10 @@ func TestDevModeEnv(t *testing.T) {
 		t.Fatal("empty FLEET_DEV should disable dev mode")
 	}
 }
+
+func TestInterruptedCarriesRetryAfter(t *testing.T) {
+	out := MapErr(errInterrupted(2500 * time.Millisecond))
+	if out["code"] != "interrupted_by_user" || out["retry_after_ms"] != int64(2500) {
+		t.Fatalf("got %v", out)
+	}
+}

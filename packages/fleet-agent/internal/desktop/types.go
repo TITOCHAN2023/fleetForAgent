@@ -31,6 +31,9 @@ type desktopError struct {
 	code       string
 	msg        string
 	permission string
+	// retryAfterMs, when > 0, is how long the caller must wait before
+	// sending input again (interrupted_by_user).
+	retryAfterMs int64
 }
 
 func (e desktopError) Error() string { return e.msg }
@@ -134,10 +137,12 @@ func MapErr(err error) map[string]any {
 	code := "capture_failed"
 	msg := err.Error()
 	perm := ""
+	var retryAfter int64
 	if de, ok := err.(desktopError); ok {
 		code = de.code
 		msg = de.msg
 		perm = de.permission
+		retryAfter = de.retryAfterMs
 	} else {
 		s := err.Error()
 		switch {
@@ -152,6 +157,9 @@ func MapErr(err error) map[string]any {
 	out := Fail(code, msg)
 	if perm != "" {
 		out["permission"] = perm
+	}
+	if retryAfter > 0 {
+		out["retry_after_ms"] = retryAfter
 	}
 	return out
 }

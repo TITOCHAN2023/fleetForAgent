@@ -40,11 +40,14 @@ import {
 import { handleOpsRoute, isOpsAdmin } from "./ops.mjs";
 import {
   DESKTOP_BATCH_CAP,
+  DESKTOP_PATHS,
+  DESKTOP_TIMEOUT_BODY,
   advertisedUpdate,
   agentVerFromBody,
   archFromBody,
   clampHeartbeatWaitMs,
   computerPublic,
+  desktopPlan,
   desktopWaitBudgetMs,
   hasComputerUse,
   hasDesktopBatch,
@@ -963,7 +966,7 @@ async function handleAuthorizedOperatorRequest(
   }
 
   if (
-    (url.pathname === "/v1/desktop_screenshot" || url.pathname === "/v1/desktop_action" || url.pathname === "/v1/desktop_batch") &&
+    DESKTOP_PATHS.includes(url.pathname) &&
     request.method === "POST"
   ) {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
@@ -3027,7 +3030,7 @@ export class DeviceDO implements DurableObject {
       const pending = this.waitDesktop(corr, desktopWaitBudgetMs(type, plan.body));
       ws.send(JSON.stringify(envelope(type, plan.body ?? {}, corr)));
       const got = await pending;
-      if (!got) return json({ error: "timeout", code: "TIMEOUT" }, 409);
+      if (!got) return json(DESKTOP_TIMEOUT_BODY, 409);
       return json(got);
     }
 
@@ -3724,53 +3727,6 @@ export class DeviceDO implements DurableObject {
       }),
     );
   }
-}
-
-function desktopPlan(
-  path: string,
-  body: Record<string, unknown>,
-): { type: string; body: Record<string, unknown> } {
-  if (path.endsWith("desktop_screenshot") || body.action === "screenshot") {
-    return {
-      type: "desktop_screenshot",
-      body: { max_width: body.max_width, max_height: body.max_height },
-    };
-  }
-  if (path.endsWith("desktop_batch")) {
-    return {
-      type: "desktop_batch",
-      body: {
-        actions: body.actions,
-        motion: body.motion,
-        settle_ms: body.settle_ms,
-        frame_id: body.frame_id,
-        max_width: body.max_width,
-        max_height: body.max_height,
-      },
-    };
-  }
-  return {
-    type: "desktop_action",
-    body: {
-      action: body.action,
-      x: body.x,
-      y: body.y,
-      x2: body.x2,
-      y2: body.y2,
-      text: body.text,
-      key: body.key,
-      keys: body.keys,
-      scroll_x: body.scroll_x,
-      scroll_y: body.scroll_y,
-      duration_ms: body.duration_ms,
-      frame_id: body.frame_id,
-      motion: body.motion,
-      return_screenshot: body.return_screenshot,
-      settle_ms: body.settle_ms,
-      max_width: body.max_width,
-      max_height: body.max_height,
-    },
-  };
 }
 
 async function resolveSession(request: Request, fleet: DurableObjectStub): Promise<Actor | null> {

@@ -121,9 +121,18 @@ func (a *Agent) handleDesktopBatch(ctx context.Context, sink EnvelopeSink, env E
 
 func (a *Agent) handleDesktopAction(ctx context.Context, sink EnvelopeSink, env Envelope) {
 	result := a.desktopActionBody(env.Body)
-	delivered, _ := result["ok"].(bool)
-	a.auditDesktopInput(ctx, env.Corr, env.Body, delivered)
+	a.auditDesktopInput(ctx, env.Corr, env.Body, inputDelivered(result))
 	a.sendDesktop(ctx, sink, env.Corr, result)
+}
+
+// inputDelivered is whether a step's input actually reached the machine: a
+// vetoed confirm returns ok but clicked nothing.
+func inputDelivered(res map[string]any) bool {
+	ok, _ := res["ok"].(bool)
+	if confirmed, isConfirm := res["confirmed"].(bool); isConfirm && !confirmed {
+		return false
+	}
+	return ok
 }
 
 // auditDesktopInput records one input step in the host audit log. A wait sends
@@ -232,10 +241,11 @@ const (
 	// desktopBatchMax caps how many actions one batch runs.
 	desktopBatchMax = 40
 	// desktopBatchDeadline bounds the steps of one batch. With the final
-	// settle (<= desktopSettleMax) and transport it stays under the hub's
+	// settle (<= desktopSettleMax), one slow last step (Linux typing can take
+	// 6s) and transport it stays under the hub's
 	// DESKTOP_BATCH_WAIT_MAX_MS (90s), so the reply arrives before the hub
 	// gives up on it.
-	desktopBatchDeadline = 70 * time.Second
+	desktopBatchDeadline = 65 * time.Second
 )
 
 // desktopBatchBody runs a sequence of actions locally and returns one
@@ -246,6 +256,12 @@ const (
 // x, y, text, key, motion, ...), plus optional per-step "until" (none|change|
 // stable; default none) and "settle_ms" to pause/watch between steps. A
 // top-level motion/frame_id applies to steps that omit their own.
+//
+// Every step is validated before the first one runs. On a stop the result
+// carries batch_failed_at (index of the step that stopped the batch),
+// batch_ran (steps whose input was sent; resume from that index only after
+// a fresh screenshot), batch_total and batch_failed_phase (action, watch,
+// deadline, or vetoed).
 //
 // onStep, if set, is told about every step that was attempted.
 func (a *Agent) desktopBatchBody(body map[string]any, onStep func(step map[string]any, delivered bool)) map[string]any {
@@ -264,6 +280,9 @@ func (a *Agent) desktopBatchBody(body map[string]any, onStep func(step map[strin
 		if !ok {
 			return desktop.Fail("bad_request", fmt.Sprintf("fleet: actions[%d] not an object", i))
 		}
+		if bad := validateBatchStep(i, m); bad != nil {
+			return bad
+		}
 		steps = append(steps, m)
 	}
 	a.mu.Lock()
@@ -271,10 +290,11 @@ func (a *Agent) desktopBatchBody(body map[string]any, onStep func(step map[strin
 	a.mu.Unlock()
 
 	total := len(steps)
-	fail := func(res map[string]any, at, ran int) map[string]any {
+	fail := func(res map[string]any, phase string, at, ran int) map[string]any {
 		res["batch_failed_at"] = at
 		res["batch_ran"] = ran
 		res["batch_total"] = total
+		res["batch_failed_phase"] = phase
 		a.attachPostActionShot(res, body)
 		return res
 	}
@@ -282,7 +302,7 @@ func (a *Agent) desktopBatchBody(body map[string]any, onStep func(step map[strin
 	deadline := start.Add(desktopBatchDeadline)
 	for i, m := range steps {
 		if !time.Now().Before(deadline) {
-			return fail(desktop.Fail("batch_deadline", fmt.Sprintf("fleet: batch ran out of time after %d steps", i)), i, i)
+			return fail(desktop.Fail("batch_deadline", fmt.Sprintf("fleet: batch ran out of time after %d steps; take a screenshot and send the rest as a new batch", i)), "deadline", i, i)
 		}
 		if m["motion"] == nil && defMotion != "" {
 			m["motion"] = defMotion
@@ -302,30 +322,81 @@ func (a *Agent) desktopBatchBody(body map[string]any, onStep func(step map[strin
 		if mode == "change" || mode == "settle" {
 			sig, err := captureSig(be)
 			if err != nil {
-				return fail(desktop.MapErr(err), i, i)
+				return fail(desktop.MapErr(err), "watch", i, i)
 			}
 			base = sig
 		}
 
 		// The whole batch is one action against the rate limit.
 		res := a.desktopStepBody(m, i == 0)
-		delivered, _ := res["ok"].(bool)
 		if onStep != nil {
-			onStep(m, delivered)
+			onStep(m, inputDelivered(res))
 		}
-		if !delivered {
-			return fail(res, i, i)
+		if ok, _ := res["ok"].(bool); !ok {
+			return fail(res, "action", i, i)
+		}
+		if confirmed, isConfirm := res["confirmed"].(bool); isConfirm && !confirmed {
+			// A person said no: never carry on past a veto.
+			res["ok"] = false
+			res["error"] = "fleet: vetoed at the machine; the remaining steps were not run. Do not retry automatically; ask the user"
+			return fail(res, "vetoed", i, i)
 		}
 		if mode == "" || limit <= 0 {
 			continue
 		}
 		if _, err := a.watchScreen(be, mode, limit, base); err != nil {
-			return fail(desktop.MapErr(err), i, i+1)
+			return fail(desktop.MapErr(err), "watch", i, i+1)
 		}
 	}
 	out := map[string]any{"ok": true, "status": "ok", "code": "", "error": "", "batch_ran": total, "batch_total": total, "action_ms": time.Since(start).Milliseconds()}
 	a.attachPostActionShot(out, body)
 	return out
+}
+
+// validateBatchStep rejects a step that could never run, so a typo in step 5
+// does not abort the batch after steps 0-4 already changed the screen.
+func validateBatchStep(i int, m map[string]any) map[string]any {
+	bad := func(msg string) map[string]any {
+		out := desktop.Fail("bad_request", fmt.Sprintf("fleet: actions[%d]: %s", i, msg))
+		out["batch_failed_at"] = i
+		out["batch_ran"] = 0
+		return out
+	}
+	action := strings.ToLower(strings.TrimSpace(desktop.AsString(m["action"])))
+	var need []string
+	switch action {
+	case "left_click", "right_click", "double_click", "middle_click", "mouse_move", "scroll", "confirm":
+		need = []string{"x", "y"}
+	case "left_click_drag":
+		need = []string{"x", "y", "x2", "y2"}
+	case "type":
+		if desktop.AsString(m["text"]) == "" {
+			return bad("type needs text")
+		}
+	case "key":
+		if strings.TrimSpace(desktop.AsString(m["key"])) == "" && m["keys"] == nil {
+			return bad("key needs key or keys")
+		}
+	case "wait":
+	case "":
+		return bad("action required")
+	default:
+		return bad("unsupported action " + action + " (screenshot is not a batch step)")
+	}
+	for _, k := range need {
+		if _, err := desktop.RequiredInt(m, k); err != nil {
+			return bad(action + " needs " + k)
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(desktop.AsString(m["until"]))) {
+	case "", "none", "change", "stable":
+	default:
+		return bad("until must be none, change or stable")
+	}
+	if mo := desktop.AsString(m["motion"]); mo != "" && desktop.NormalizeMotion(mo) == "" {
+		return bad("motion must be fast, instant or human")
+	}
+	return nil
 }
 
 // batchStepWatch says how a batch step waits for the screen after it ran:
@@ -426,11 +497,15 @@ func (a *Agent) desktopStepBody(body map[string]any, countRate bool) map[string]
 		}
 	}
 
-	if action == "confirm" {
-		return a.desktopConfirmBody(be, frame, body)
-	}
-
 	start := time.Now()
+	if action == "confirm" {
+		var out map[string]any
+		_ = desktop.WithMotion(desktop.AsString(body["motion"]), func() error {
+			out = a.desktopConfirmBody(be, frame, body)
+			return nil
+		})
+		return out
+	}
 	err := desktop.WithMotion(desktop.AsString(body["motion"]), func() error {
 		return a.runDesktopAction(be, frame, action, body)
 	})
@@ -483,7 +558,9 @@ func (a *Agent) desktopConfirmBody(be desktop.Backend, frame *desktop.DesktopFra
 	a.log("info", fmt.Sprintf("desktop confirm at %d,%d window=%dms confirmed=%v", x, y, ms, confirmed))
 	a.mu.Unlock()
 	out := map[string]any{"ok": true, "status": "ok", "code": "", "error": "",
-		"confirmed": confirmed, "countdown_ms": ms, "action_ms": time.Since(start).Milliseconds()}
+		"confirmed": confirmed, "countdown_ms": ms, "action_ms": time.Since(start).Milliseconds(),
+		// false: FLEET_TAKEOVER is off, so nobody could have vetoed this.
+		"veto_available": desktop.TakeoverEnabled()}
 	if !confirmed {
 		out["status"] = "vetoed"
 		out["code"] = "vetoed_by_user"
@@ -613,7 +690,7 @@ func (a *Agent) attachPostActionShot(out map[string]any, body map[string]any) {
 	}
 	shot := a.frameBodyFromCapture("", res.img, res.info, desktop.AsInt(body["max_width"]), desktop.AsInt(body["max_height"]))
 	mergeShot(out, shot)
-	out["settle_ms"] = res.waited.Milliseconds()
+	out["settled_ms"] = res.waited.Milliseconds()
 	out["screen_changed"] = res.changed
 	out["screen_stable"] = res.stable
 	if res.changed {

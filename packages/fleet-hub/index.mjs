@@ -13,11 +13,14 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 import {
+  DESKTOP_PATHS,
+  DESKTOP_TIMEOUT_BODY,
   DESKTOP_WAIT_MS,
   advertisedUpdate,
   agentVerFromBody,
   clampHeartbeatWaitMs,
   computerPublic,
+  desktopPlan,
   desktopWaitBudgetMs,
   hasComputerUse,
   hasDesktopBatch,
@@ -486,7 +489,7 @@ export function createHub({
     }
 
     if (
-      (url.pathname === "/v1/desktop_screenshot" || url.pathname === "/v1/desktop_action" || url.pathname === "/v1/desktop_batch") &&
+      DESKTOP_PATHS.includes(url.pathname) &&
       req.method === "POST"
     ) {
       if (!body.device_id) {
@@ -513,39 +516,13 @@ export function createHub({
         write(res, 409, unsupportedCapBody(row, "desktop_batch"));
         return;
       }
-      const plan =
-        url.pathname.endsWith("desktop_screenshot") || body.action === "screenshot"
-          ? { type: "desktop_screenshot", body: { max_width: body.max_width, max_height: body.max_height } }
-          : url.pathname.endsWith("desktop_batch")
-          ? { type: "desktop_batch", body: { actions: body.actions, motion: body.motion, settle_ms: body.settle_ms, frame_id: body.frame_id, max_width: body.max_width, max_height: body.max_height } }
-          : {
-              type: "desktop_action",
-              body: {
-                action: body.action,
-                x: body.x,
-                y: body.y,
-                x2: body.x2,
-                y2: body.y2,
-                text: body.text,
-                key: body.key,
-                keys: body.keys,
-                scroll_x: body.scroll_x,
-                scroll_y: body.scroll_y,
-                duration_ms: body.duration_ms,
-                frame_id: body.frame_id,
-                motion: body.motion,
-                return_screenshot: body.return_screenshot,
-                settle_ms: body.settle_ms,
-                max_width: body.max_width,
-                max_height: body.max_height,
-              },
-            };
+      const plan = desktopPlan(url.pathname, body);
       const corr = randomUUID();
       const pending = waitDesktop(corr, desktopWaitBudgetMs(plan.type, plan.body, desktopWaitMs));
       live.send(JSON.stringify(envelope(plan.type, plan.body, corr)));
       const got = await pending;
       if (!got) {
-        write(res, 409, { error: "timeout", code: "TIMEOUT" });
+        write(res, 409, DESKTOP_TIMEOUT_BODY);
         return;
       }
       write(res, 200, got);

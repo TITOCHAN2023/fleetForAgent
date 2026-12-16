@@ -448,3 +448,52 @@ func TestDesktopBatchWatchFailureReportsProgress(t *testing.T) {
 		t.Fatalf("progress fields wrong: %v", res)
 	}
 }
+
+// vetoDesk is a backend whose confirm countdown is always cancelled by a person.
+type vetoDesk struct{ fakeDesk }
+
+func (f *vetoDesk) ConfirmClick(x, y int, window time.Duration) (bool, error) { return false, nil }
+
+func TestDesktopBatchStopsAtVetoedConfirm(t *testing.T) {
+	f := &vetoDesk{}
+	a := &Agent{enabled: true, permit: PermitAllow, backend: f}
+	a.desktopScreenshotBody("f0", map[string]any{})
+	var delivered []bool
+	res := a.desktopBatchBody(map[string]any{"motion": "instant", "settle_ms": 0, "actions": []any{
+		map[string]any{"action": "confirm", "x": 10, "y": 10},
+		map[string]any{"action": "key", "key": "Return"},
+	}}, func(_ map[string]any, d bool) { delivered = append(delivered, d) })
+	if ok, _ := res["ok"].(bool); ok || res["status"] != "vetoed" || res["batch_failed_phase"] != "vetoed" {
+		t.Fatalf("veto should stop the batch: %v", res)
+	}
+	if res["batch_ran"] != 0 || len(f.keys) != 0 {
+		t.Fatalf("ran past a veto: batch_ran=%v keys=%v", res["batch_ran"], f.keys)
+	}
+	if len(delivered) != 1 || delivered[0] {
+		t.Fatalf("vetoed confirm must be audited as not delivered: %v", delivered)
+	}
+}
+
+func TestDesktopBatchRejectsBadStepBeforeRunning(t *testing.T) {
+	for name, bad := range map[string]map[string]any{
+		"unknown action": {"action": "screenshot"},
+		"missing x":      {"action": "left_click", "y": 1},
+		"until typo":     {"action": "key", "key": "a", "until": "changed"},
+		"motion typo":    {"action": "key", "key": "a", "motion": "quick"},
+		"empty type":     {"action": "type"},
+	} {
+		f := &fakeDesk{}
+		a := &Agent{enabled: true, permit: PermitAllow, backend: f}
+		a.desktopScreenshotBody("f0", map[string]any{})
+		res := a.desktopBatchBody(map[string]any{"actions": []any{
+			map[string]any{"action": "key", "key": "Tab"},
+			bad,
+		}}, nil)
+		if res["code"] != "bad_request" || res["batch_failed_at"] != 1 || res["batch_ran"] != 0 {
+			t.Errorf("%s: %v", name, res)
+		}
+		if len(f.keys) != 0 {
+			t.Errorf("%s: step 0 ran before validation: %v", name, f.keys)
+		}
+	}
+}

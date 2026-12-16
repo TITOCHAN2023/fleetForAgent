@@ -102,7 +102,7 @@ export function shQuote(value) {
 }
 
 export const MCP_INSTRUCTIONS =
-  "Fleet: remote Windows/Linux/macOS machines via a cloud hub. list_computers, then set_computer (or pass device_id). run waits up to 30s; if the text is still running, call wait — do not run again. After a lost response or session restart, use recover_session/get_result to inspect actual device state. Unknown is not failure or permission to retry; never rerun automatically. Recovery restores handles and observations, not shell variables or dead processes. Official plugin execution and software changes follow the target Agent permit: off refuses, ask prompts locally, allow runs without another click; poll get_plugin_task with its corr. start_file_transfer creates direct-only file transfer; Tool endpoints require this local stdio process, while device-to-device also works through remote MCP. Hub tokens are flt_1 values minted in website Settings. Stdio uses Fleet-OAEP; remote /mcp uses Streamable HTTP and /mcp/sse keeps classic SSE compatibility. Desktop: GUI steps are the slowest path. Use run or a plugin for anything a command can do (open an app or URL, find or edit files, change settings, read text), and keep desktop_* for what only the screen can do. desktop_action already returns the post-action screenshot, so do not call desktop_screenshot after it. Prefer keyboard shortcuts and type over many clicks. On interrupted_by_user, a person is at the machine: stop and wait.";
+  "Fleet: remote Windows/Linux/macOS machines via a cloud hub. list_computers, then set_computer (or pass device_id). run waits up to 30s; if the text is still running, call wait — do not run again. After a lost response or session restart, use recover_session/get_result to inspect actual device state. Unknown is not failure or permission to retry; never rerun automatically. Recovery restores handles and observations, not shell variables or dead processes. Official plugin execution and software changes follow the target Agent permit: off refuses, ask prompts locally, allow runs without another click; poll get_plugin_task with its corr. start_file_transfer creates direct-only file transfer; Tool endpoints require this local stdio process, while device-to-device also works through remote MCP. Hub tokens are flt_1 values minted in website Settings. Stdio uses Fleet-OAEP; remote /mcp uses Streamable HTTP and /mcp/sse keeps classic SSE compatibility. Desktop: GUI steps are the slowest path. Use run or a plugin for anything a command can do (open an app or URL, find or edit files, change settings, read text), and keep desktop_* for what only the screen can do. desktop_action already returns the post-action screenshot, so do not call desktop_screenshot after it. Prefer keyboard shortcuts and type over many clicks. On interrupted_by_user, a person is at the machine: wait at least retry_after_ms, take a new screenshot and re-plan; stop if they are still working. On a vetoed confirm, never retry that action automatically: ask the user. On a desktop TIMEOUT the outcome is unknown: screenshot before doing anything else.";
 
 export function buildPrompts() {
   return [
@@ -533,6 +533,17 @@ function waitMsSchema({ defaultMs, role }) {
   };
 }
 
+/**
+ * Agents older than return_screenshot ignore it and answer without an image.
+ * Say so, so the model does not act blind on the "already returns the
+ * screenshot" guidance.
+ */
+export function noteMissingShot(body, row) {
+  if (!body.return_screenshot || !row || row.ok !== true) return row;
+  if (row.frame_id != null || row.screenshot_error != null) return row;
+  return { ...row, note: "this agent did not attach a screenshot (older version); call desktop_screenshot before the next step" };
+}
+
 export function buildTools() {
   const deviceId = { type: "string", description: "Target machine id or account-local alias. Optional after set_computer or a prior explicit device_id in this process. FLEET_DEVICE_ID is a start-of-process default only." };
   return [
@@ -658,7 +669,7 @@ export function buildTools() {
     {
       name: "desktop_action",
       description:
-        "HID on the primary display. Returns a post-action screenshot by default. If code is interrupted_by_user, a person is using the machine: stop, wait, take a new screenshot, never fight for the cursor. x,y required for click/move/drag/scroll/confirm (pixels of the last screenshot, top-left origin, not native). left_click_drag also needs x2,y2. Actions: screenshot, left_click, right_click, double_click, middle_click, mouse_move, left_click_drag, scroll, type, key, wait, confirm. Use confirm for a risky click (close/delete/pay/send): it moves to x,y and holds a duration_ms veto countdown so a person at the machine can stop it; the result has confirmed:true if it clicked, or confirmed:false status:vetoed if a human intervened. Optional frame_id from the screenshot. Requires computer_use. Not the pane tool type. Optional device_id after set_computer.",
+        "HID on the primary display. Returns a post-action screenshot by default. If code is interrupted_by_user, a person is using the machine: wait at least retry_after_ms, take a new screenshot and re-plan, never fight for the cursor. x,y required for click/move/drag/scroll/confirm (pixels of the last screenshot, top-left origin, not native). left_click_drag also needs x2,y2. Actions: screenshot, left_click, right_click, double_click, middle_click, mouse_move, left_click_drag, scroll, type, key, wait, confirm. Use confirm for a risky click (close/delete/pay/send): it moves to x,y and holds a duration_ms countdown; a person at the machine cancels it by moving the mouse. The result has confirmed:true if it clicked, or confirmed:false status:vetoed if a person cancelled: then never retry it automatically, ask the user. veto_available:false means takeover is off on that machine, so nobody could cancel. Optional frame_id from the screenshot. Requires computer_use. Not the pane tool type. Optional device_id after set_computer.",
       inputSchema: {
         type: "object",
         properties: {
@@ -678,7 +689,7 @@ export function buildTools() {
           scroll_y: { type: "number" },
           duration_ms: { type: "number", description: "For wait: how long to pause. For confirm: the veto countdown window (default 1500, max 15000)." },
           frame_id: { type: "string" },
-          return_screenshot: { type: "boolean", description: "Default true: after the action, wait settle_ms and return a fresh screenshot (same fields as desktop_screenshot, with a new frame_id) in this result. No separate desktop_screenshot call needed. unchanged:true means the screen did not change." },
+          return_screenshot: { type: "boolean", description: "Default true: after the action, wait for the screen to settle and return a fresh screenshot (same fields as desktop_screenshot, with a new frame_id) in this result. No separate desktop_screenshot call needed. Extra result fields: settled_ms (time actually waited), screen_changed (differs from the frame you last saw), screen_stable, changed_box ([x0,y0,x1,y1] as 0-1 fractions of the screen, not pixels). unchanged:true means the image is byte-identical to the last one and is not resent. If screenshot_error is set, call desktop_screenshot." },
           settle_ms: { type: "number", description: "Longest wait for the screen to settle before the post-action screenshot (returns early once it stops changing). Default 1500, max 10000." },
           motion: { type: "string", description: "Pointer animation: fast (default, ~0.2s click), instant (no animation), human (slow visible path, for people watching)." },
           max_width: { type: "number", description: "Long-edge cap for the post-action screenshot." },
@@ -690,7 +701,7 @@ export function buildTools() {
     {
       name: "desktop_batch",
       description:
-        "Run several desktop_action steps on the device in one call, returning a single post-action screenshot (or the first failing step). This is the fast path: the model sends many steps and spends one turn, not one turn per click. Each step is a desktop_action object (action, x, y, text, key, motion, ...) plus optional per-step until (none|change|stable) and settle_ms to pause/watch for the screen to react before the next step. Coordinates are pixels of the last screenshot; pass frame_id so a stale frame is rejected before anything runs. Stops at the first failing or interrupted step and reports batch_failed_at. Up to 40 steps. Requires computer_use.",
+        "Run several desktop_action steps on the device in one call, returning a single screenshot of where it ended. This is the fast path: the model sends many steps and spends one turn, not one turn per click. Each step is a desktop_action object (action, x, y, text, key, motion, ...) plus optional per-step until (none|change|stable) and settle_ms to pause/watch for the screen to react before the next step. Every step is checked before the first runs; a malformed one rejects the whole batch. Coordinates are pixels of the last screenshot; pass frame_id so a stale frame is rejected before anything runs. Stops at the first failing, interrupted or vetoed step: batch_failed_at is that step's index, batch_ran is how many steps already sent input (resume from index batch_ran only after looking at the returned screenshot), batch_failed_phase is action, watch, deadline or vetoed. Up to 40 steps and about 65s. Requires computer_use and an agent with the desktop_batch cap.",
       inputSchema: {
         type: "object",
         required: ["actions"],
@@ -712,7 +723,7 @@ export function buildTools() {
     {
       name: "desktop_macro",
       description:
-        "Save and replay a named desktop action sequence within this MCP session (kept in memory only, never on disk, lost when the session ends). op=save stores actions under name; op=run replays them as a desktop_batch and returns one post-action screenshot; op=list shows saved names; op=delete removes one. Replay is most reliable for coordinate-free flows (type/key shortcuts, app launch) — pixel coordinates can go stale if the screen layout changed, so take a fresh screenshot and pass frame_id on run when a step clicks a position. Requires computer_use for run.",
+        "Save and replay a named desktop action sequence within this MCP session (kept in memory only, never on disk; lost when the session ends, and a remote /mcp session may drop them earlier — on 'no macro named', save it again). op=save stores actions under name; op=run replays them as a desktop_batch and returns one post-action screenshot; op=list shows saved names; op=delete removes one. Replay is most reliable for coordinate-free flows (type/key shortcuts, app launch) — pixel coordinates can go stale if the screen layout changed, so take a fresh screenshot and pass frame_id on run when a step clicks a position. Requires computer_use for run.",
       inputSchema: {
         type: "object",
         required: ["op"],
@@ -1275,7 +1286,7 @@ export function createOperator({
         delete body.keys;
       }
       const row = await desktopCall(trace, "/v1/desktop_action", body, callRpc, hooks.signal);
-      return withDev(withDevice(row, deviceId), trace);
+      return withDev(withDevice(noteMissingShot(body, row), deviceId), trace);
     }
 
     if (name === "desktop_batch") {
@@ -1307,7 +1318,7 @@ export function createOperator({
       if (op === "run") {
         if (!macroName) throw new Error("name required");
         const actions = desktopMacros.get(macroName);
-        if (!actions) throw new Error(`no macro named ${macroName}`);
+        if (!actions) throw new Error(`no macro named ${macroName} (macros live only in this session; save it again)`);
         const { id: deviceId } = await targetDevice(args, trace, hooks.signal);
         const body = { device_id: deviceId, actions: actions.map((a) => ({ ...a })) };
         for (const k of ["motion", "frame_id", "settle_ms", "max_width", "max_height"]) {

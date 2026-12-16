@@ -71,6 +71,7 @@ const SETTLE_MAX_MS = 10_000;
 const WAIT_ACTION_MAX_MS = 5_000;
 const CONFIRM_DEFAULT_MS = 1_500;
 const CONFIRM_MAX_MS = 15_000;
+const TYPE_MAX_MS = 6_000; // Linux typing deadline (desktop_capture_linux.go)
 const BATCH_STEP_MS = 3_000;
 export const DESKTOP_BATCH_WAIT_MAX_MS = 90_000;
 
@@ -85,9 +86,10 @@ function clampMs(v, fallback, max) {
   return Math.min(n, max);
 }
 
-/** Extra time one step spends holding still on purpose (wait / confirm countdown). */
+/** Extra time one step may take beyond a quick click (wait, confirm countdown, typing). */
 function holdMs(step) {
   const action = String(step?.action ?? "").trim().toLowerCase();
+  if (action === "type") return TYPE_MAX_MS;
   if (action === "wait") return clampMs(step.duration_ms, 0, WAIT_ACTION_MAX_MS);
   if (action === "confirm") {
     const n = finiteMs(step.duration_ms);
@@ -171,6 +173,33 @@ export function joinCaps(caps) {
 export function hasComputerUse(row) {
   return normalizeCaps(row && row.caps).includes(COMPUTER_USE_CAP);
 }
+
+export const DESKTOP_PATHS = Object.freeze(["/v1/desktop_screenshot", "/v1/desktop_action", "/v1/desktop_batch"]);
+
+const pick = (body, keys) => Object.fromEntries(keys.map((k) => [k, body[k]]));
+const SHOT_KEYS = ["max_width", "max_height"];
+const BATCH_KEYS = ["actions", "motion", "settle_ms", "frame_id", ...SHOT_KEYS];
+const ACTION_KEYS = [
+  "action", "x", "y", "x2", "y2", "text", "key", "keys", "scroll_x", "scroll_y", "duration_ms", "frame_id",
+  "motion", "return_screenshot", "settle_ms", ...SHOT_KEYS,
+];
+
+/** The agent envelope (type + allow-listed body) for a /v1/desktop_* request. */
+export function desktopPlan(path, body) {
+  const b = body && typeof body === "object" ? body : {};
+  if (path.endsWith("desktop_screenshot") || b.action === "screenshot") {
+    return { type: "desktop_screenshot", body: pick(b, SHOT_KEYS) };
+  }
+  if (path.endsWith("desktop_batch")) return { type: "desktop_batch", body: pick(b, BATCH_KEYS) };
+  return { type: "desktop_action", body: pick(b, ACTION_KEYS) };
+}
+
+/** Hub reply when the device did not answer a desktop request in time. */
+export const DESKTOP_TIMEOUT_BODY = Object.freeze({
+  error: "timeout",
+  code: "TIMEOUT",
+  note: "outcome unknown: the device may have acted or still be acting. Take a desktop_screenshot before retrying; never resend the same input blindly.",
+});
 
 export function hasDesktopBatch(row) {
   return normalizeCaps(row && row.caps).includes(DESKTOP_BATCH_CAP);

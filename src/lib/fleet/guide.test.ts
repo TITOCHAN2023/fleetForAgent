@@ -36,6 +36,8 @@ test("guide advertises only the MCP tools shipped on main", () => {
     "get_current_computer",
     "desktop_screenshot",
     "desktop_action",
+    "desktop_batch",
+    "desktop_macro",
     "list_official_plugins",
     "list_plugins",
     "install_plugin",

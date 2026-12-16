@@ -339,8 +339,8 @@ function mcp() {
             });
             const text = { type: "text", text: formatMcpText(name, out, process.env) };
             const b64 =
+              // A failed desktop step still carries the screen it left behind.
               out &&
-              out.ok === true &&
               typeof out.image_b64 === "string" &&
               out.image_b64.length > 0
                 ? out.image_b64

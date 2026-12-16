@@ -60,11 +60,16 @@ import {
   unwrapAuth,
 } from "./token";
 import {
-  DESKTOP_WAIT_MS,
+  DESKTOP_BATCH_CAP,
+  DESKTOP_PATHS,
+  DESKTOP_TIMEOUT_BODY,
   agentVerFromBody,
   clampHeartbeatWaitMs,
   computerPublic,
+  desktopPlan,
+  desktopWaitBudgetMs,
   hasComputerUse,
+  hasDesktopBatch,
   joinCaps,
   normalizeCaps,
   normalizePermit,
@@ -340,7 +345,7 @@ export async function handleHubHttp(request: Request): Promise<Response> {
     return json(row);
   }
 
-  if ((path === "/v1/desktop_screenshot" || path === "/v1/desktop_action") && request.method === "POST") {
+  if (DESKTOP_PATHS.includes(path) && request.method === "POST") {
     const reference = String(body.device_id ?? "");
     if (!reference) return json({ error: "device_id required" }, 400);
     const deviceId = await resolveDeviceId(userId, reference);
@@ -349,33 +354,19 @@ export async function handleHubHttp(request: Request): Promise<Response> {
     if (!catalog) return json({ error: "not found" }, 404);
     if (!isOnline(deviceId)) return json({ error: "offline" }, 409);
     if (!hasComputerUse(catalog)) return json(unsupportedCapBody(catalog), 409);
-    const isShot = path.endsWith("desktop_screenshot") || body.action === "screenshot";
-    const wsType = isShot ? "desktop_screenshot" : "desktop_action";
-    const wsBody = isShot
-      ? { max_width: body.max_width, max_height: body.max_height }
-      : {
-          action: body.action,
-          x: body.x,
-          y: body.y,
-          x2: body.x2,
-          y2: body.y2,
-          text: body.text,
-          key: body.key,
-          keys: body.keys,
-          scroll_x: body.scroll_x,
-          scroll_y: body.scroll_y,
-          duration_ms: body.duration_ms,
-          frame_id: body.frame_id,
-        };
+    const plan = desktopPlan(path, body);
+    if (plan.type === "desktop_batch" && !hasDesktopBatch(catalog)) {
+      return json(unsupportedCapBody(catalog, DESKTOP_BATCH_CAP), 409);
+    }
     const corr = randomUUID();
-    const pending = waitDesktop(corr, DESKTOP_WAIT_MS);
-    const ok = sendToDevice(userId, deviceId, envelope(wsType, wsBody, corr));
+    const pending = waitDesktop(corr, desktopWaitBudgetMs(plan.type, plan.body));
+    const ok = sendToDevice(userId, deviceId, envelope(plan.type, plan.body, corr));
     if (!ok) {
       cancelDesktopWait(corr);
       return json({ error: "offline" }, 409);
     }
     const got = await pending;
-    if (!got) return json({ error: "timeout", code: "TIMEOUT" }, 409);
+    if (!got) return json(DESKTOP_TIMEOUT_BODY, 409);
     return json(got);
   }
 

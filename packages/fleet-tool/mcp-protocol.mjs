@@ -32,7 +32,8 @@ function failure(id, code, error) {
 function toolResult(name, out) {
   const row = out && typeof out === "object" ? out : null;
   const content = [];
-  if (row?.ok === true && typeof row.image_b64 === "string" && row.image_b64) {
+  // A failed desktop step still carries the screen it left behind.
+  if (typeof row?.image_b64 === "string" && row.image_b64) {
     content.push({
       type: "image",
       mimeType: typeof row.mime === "string" ? row.mime : "image/jpeg",

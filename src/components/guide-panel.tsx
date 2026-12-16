@@ -23,6 +23,8 @@ const MCP_TOOLS: { name: string; key: MessageKey }[] = [
   { name: "get_current_computer", key: "guide.tool.get_current_computer" },
   { name: "desktop_screenshot", key: "guide.tool.desktop_screenshot" },
   { name: "desktop_action", key: "guide.tool.desktop_action" },
+  { name: "desktop_batch", key: "guide.tool.desktop_batch" },
+  { name: "desktop_macro", key: "guide.tool.desktop_macro" },
   { name: "list_official_plugins", key: "guide.tool.list_official_plugins" },
   { name: "list_plugins", key: "guide.tool.list_plugins" },
   { name: "install_plugin", key: "guide.tool.install_plugin" },

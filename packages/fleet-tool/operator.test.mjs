@@ -37,6 +37,7 @@ import {
   unwrapTimedRpc,
   wrapTransportRpc,
   wrapSessionCommand,
+  noteMissingShot,
 } from "./operator.mjs";
 
 function assertSentCommand(sent, userCommand) {
@@ -1432,4 +1433,13 @@ test("measureHubFetch sends the operator fingerprint header", async () => {
   } finally {
     globalThis.fetch = orig;
   }
+});
+
+test("noteMissingShot flags an agent that ignored return_screenshot", () => {
+  const asked = { action: "left_click", return_screenshot: true };
+  assert.match(noteMissingShot(asked, { ok: true }).note, /desktop_screenshot/);
+  assert.equal(noteMissingShot(asked, { ok: true, frame_id: "f1" }).note, undefined);
+  assert.equal(noteMissingShot(asked, { ok: true, screenshot_error: "x" }).note, undefined);
+  assert.equal(noteMissingShot(asked, { ok: false, code: "denied" }).note, undefined);
+  assert.equal(noteMissingShot({ action: "key", return_screenshot: false }, { ok: true }).note, undefined);
 });

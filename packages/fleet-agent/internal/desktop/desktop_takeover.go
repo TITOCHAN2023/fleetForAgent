@@ -68,6 +68,10 @@ func takeoverQuiet() time.Duration {
 	return takeoverQuietDefault
 }
 
+// TakeoverEnabled reports whether human input can interrupt or veto the agent
+// (FLEET_TAKEOVER is not off).
+func TakeoverEnabled() bool { return !takeoverDisabled() }
+
 func takeoverDisabled() bool {
 	v := strings.ToLower(strings.TrimSpace(os.Getenv("FLEET_TAKEOVER")))
 	return v == "0" || v == "off" || v == "false"
@@ -79,8 +83,9 @@ func errInterrupted(wait time.Duration) error {
 		ms = 0
 	}
 	return desktopError{
-		code: "interrupted_by_user",
-		msg:  fmt.Sprintf("fleet: blocked by user input at the machine; remaining actions dropped. Retry after %dms of no user input, then take a new screenshot first", ms),
+		code:         "interrupted_by_user",
+		msg:          fmt.Sprintf("fleet: a person is using this machine; nothing more was sent. Do not retry before retry_after_ms (%dms); then take a new screenshot and re-plan, and stop if they are still working", ms),
+		retryAfterMs: ms,
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"strings"
+	"time"
 )
 
 type DisplayInfo struct {
@@ -172,6 +173,9 @@ func (osBackend) Drag(x, y, x2, y2 int) error {
 	return pointerDragAt(x, y, x2, y2)
 }
 func (osBackend) Scroll(x, y, dx, dy int) error { return nativeScroll(x, y, dx, dy) }
+func (osBackend) ConfirmClick(x, y int, window time.Duration) (bool, error) {
+	return pointerConfirmAt(x, y, window)
+}
 func (osBackend) TypeText(text string) error {
 	if err := takeoverGateNative(); err != nil {
 		return err

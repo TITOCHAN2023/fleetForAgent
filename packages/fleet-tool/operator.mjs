@@ -658,14 +658,14 @@ export function buildTools() {
     {
       name: "desktop_action",
       description:
-        "HID on the primary display. Returns a post-action screenshot by default. If code is interrupted_by_user, a person is using the machine: stop, wait, take a new screenshot, never fight for the cursor. x,y required for click/move/drag/scroll (pixels of the last screenshot, top-left origin, not native). left_click_drag also needs x2,y2. Actions: screenshot, left_click, right_click, double_click, middle_click, mouse_move, left_click_drag, scroll, type, key, wait. Optional frame_id from the screenshot. Requires computer_use. Not the pane tool type. Optional device_id after set_computer.",
+        "HID on the primary display. Returns a post-action screenshot by default. If code is interrupted_by_user, a person is using the machine: stop, wait, take a new screenshot, never fight for the cursor. x,y required for click/move/drag/scroll/confirm (pixels of the last screenshot, top-left origin, not native). left_click_drag also needs x2,y2. Actions: screenshot, left_click, right_click, double_click, middle_click, mouse_move, left_click_drag, scroll, type, key, wait, confirm. Use confirm for a risky click (close/delete/pay/send): it moves to x,y and holds a duration_ms veto countdown so a person at the machine can stop it; the result has confirmed:true if it clicked, or confirmed:false status:vetoed if a human intervened. Optional frame_id from the screenshot. Requires computer_use. Not the pane tool type. Optional device_id after set_computer.",
       inputSchema: {
         type: "object",
         properties: {
           device_id: deviceId,
           action: {
             type: "string",
-            description: "screenshot | left_click | right_click | double_click | middle_click | mouse_move | left_click_drag | scroll | type | key | wait",
+            description: "screenshot | left_click | right_click | double_click | middle_click | mouse_move | left_click_drag | scroll | type | key | wait | confirm",
           },
           x: { type: "number" },
           y: { type: "number" },
@@ -676,7 +676,7 @@ export function buildTools() {
           keys: { description: "Named keys array, same as key joined with +" },
           scroll_x: { type: "number" },
           scroll_y: { type: "number" },
-          duration_ms: { type: "number" },
+          duration_ms: { type: "number", description: "For wait: how long to pause. For confirm: the veto countdown window (default 1500, max 15000)." },
           frame_id: { type: "string" },
           return_screenshot: { type: "boolean", description: "Default true: after the action, wait settle_ms and return a fresh screenshot (same fields as desktop_screenshot, with a new frame_id) in this result. No separate desktop_screenshot call needed. unchanged:true means the screen did not change." },
           settle_ms: { type: "number", description: "Wait before the post-action screenshot. Default 300, max 5000." },
@@ -704,6 +704,30 @@ export function buildTools() {
           motion: { type: "string", description: "Default pointer animation for steps that omit it: fast (default), instant, human." },
           frame_id: { type: "string", description: "frame_id of the screenshot the coordinates came from; checked before the first step." },
           settle_ms: { type: "number", description: "Max wait for the final screen to settle before the returned screenshot." },
+          max_width: { type: "number" },
+          max_height: { type: "number" },
+        },
+      },
+    },
+    {
+      name: "desktop_macro",
+      description:
+        "Save and replay a named desktop action sequence within this MCP session (kept in memory only, never on disk, lost when the session ends). op=save stores actions under name; op=run replays them as a desktop_batch and returns one post-action screenshot; op=list shows saved names; op=delete removes one. Replay is most reliable for coordinate-free flows (type/key shortcuts, app launch) — pixel coordinates can go stale if the screen layout changed, so take a fresh screenshot and pass frame_id on run when a step clicks a position. Requires computer_use for run.",
+      inputSchema: {
+        type: "object",
+        required: ["op"],
+        properties: {
+          op: { type: "string", description: "save | run | list | delete" },
+          name: { type: "string", description: "Macro name (required for save, run, delete)." },
+          actions: {
+            type: "array",
+            description: "For save: ordered desktop_action objects, same shape as desktop_batch actions.",
+            items: { type: "object" },
+          },
+          device_id: deviceId,
+          motion: { type: "string", description: "run: default pointer animation (fast|instant|human)." },
+          frame_id: { type: "string", description: "run: frame_id of a fresh screenshot, checked before the first step." },
+          settle_ms: { type: "number", description: "run: max wait for the final screen to settle." },
           max_width: { type: "number" },
           max_height: { type: "number" },
         },
@@ -918,6 +942,10 @@ export function createOperator({
   if (lastUsed && lastCwd && !cwdByDevice.has(lastUsed)) cwdByDevice.set(lastUsed, lastCwd);
   const canonicalIds = new Set();
   const recoveryDevices = new Set();
+  // Session-scoped macros: name -> array of action objects. In memory only
+  // (operator.mjs never writes workspace/disk state), so they live as long as
+  // this MCP process and vanish with it.
+  const desktopMacros = new Map();
   const snapshotState = () => ({ lastUsed, lastCwd, envDefault, corrByDevice: Object.fromEntries(corrByDevice), cwdByDevice: Object.fromEntries(cwdByDevice), requestByDevice: Object.fromEntries(requestByDevice) });
   const checkpoint = () => { if (saveState) saveState(snapshotState()); };
   if (state.corrByDevice && typeof state.corrByDevice === "object" && !Array.isArray(state.corrByDevice)) {
@@ -1258,6 +1286,37 @@ export function createOperator({
       }
       const row = await desktopCall(trace, "/v1/desktop_batch", body, callRpc, hooks.signal);
       return withDev(withDevice(row, deviceId), trace);
+    }
+
+    if (name === "desktop_macro") {
+      const op = String(args.op || "").trim().toLowerCase();
+      if (op === "list") {
+        return { macros: [...desktopMacros.entries()].map(([n, acts]) => ({ name: n, steps: acts.length })) };
+      }
+      const macroName = String(args.name || "").trim();
+      if (op === "save") {
+        if (!macroName) throw new Error("name required");
+        if (!Array.isArray(args.actions) || args.actions.length === 0) throw new Error("actions required (non-empty array)");
+        desktopMacros.set(macroName, args.actions.map((a) => ({ ...a })));
+        return { saved: macroName, steps: args.actions.length };
+      }
+      if (op === "delete") {
+        if (!macroName) throw new Error("name required");
+        return { deleted: macroName, existed: desktopMacros.delete(macroName) };
+      }
+      if (op === "run") {
+        if (!macroName) throw new Error("name required");
+        const actions = desktopMacros.get(macroName);
+        if (!actions) throw new Error(`no macro named ${macroName}`);
+        const { id: deviceId } = await targetDevice(args, trace, hooks.signal);
+        const body = { device_id: deviceId, actions: actions.map((a) => ({ ...a })) };
+        for (const k of ["motion", "frame_id", "settle_ms", "max_width", "max_height"]) {
+          if (args[k] != null) body[k] = args[k];
+        }
+        const row = await desktopCall(trace, "/v1/desktop_batch", body, callRpc, hooks.signal);
+        return withDev(withDevice({ ...row, macro: macroName }, deviceId), trace);
+      }
+      throw new Error("op must be save, run, list, or delete");
     }
 
     if (name === "list_official_plugins") {

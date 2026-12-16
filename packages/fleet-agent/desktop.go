@@ -159,11 +159,17 @@ func (a *Agent) desktopScreenshotBody(corr string, body map[string]any) map[stri
 	maxH := desktop.AsInt(body["max_height"])
 	a.mu.Unlock()
 
+	capStart := time.Now()
 	img, info, err := be.Capture()
 	if err != nil {
 		return desktop.MapErr(err)
 	}
-	return a.frameBodyFromCapture(corr, img, info, maxW, maxH)
+	captureMs := time.Since(capStart).Milliseconds()
+	out := a.frameBodyFromCapture(corr, img, info, maxW, maxH)
+	if desktop.DevMode() {
+		out["capture_ms"] = captureMs
+	}
+	return out
 }
 
 // frameBodyFromCapture turns one capture into a screenshot result and makes it
@@ -176,10 +182,12 @@ func (a *Agent) frameBodyFromCapture(corr string, img *image.RGBA, info desktop.
 		return desktop.Fail("capture_failed", "fleet: blank capture (fullscreen or protected window)")
 	}
 	sig := desktop.Signature(img)
+	encStart := time.Now()
 	_, fr, err := desktop.NormalizeDesktop(img, info.ID, info.Scale, maxW, maxH)
 	if err != nil {
 		return desktop.Fail("capture_failed", "fleet: "+err.Error())
 	}
+	encodeMs := time.Since(encStart).Milliseconds()
 	fr.ID = corr
 	if fr.ID == "" {
 		fr.ID = fmt.Sprintf("f%d", time.Now().UnixNano())
@@ -200,6 +208,9 @@ func (a *Agent) frameBodyFromCapture(corr string, img *image.RGBA, info desktop.
 	out["captured_at"] = time.Now().UnixMilli()
 	if !unchanged {
 		out["image_b64"] = base64.StdEncoding.EncodeToString(fr.JPEG)
+	}
+	if desktop.DevMode() {
+		out["encode_ms"] = encodeMs
 	}
 	a.mu.Unlock()
 	return out
@@ -304,7 +315,8 @@ func (a *Agent) desktopActionBody(body map[string]any) map[string]any {
 	}
 
 	needFrame := action == "left_click" || action == "right_click" || action == "double_click" ||
-		action == "middle_click" || action == "mouse_move" || action == "left_click_drag" || action == "scroll"
+		action == "middle_click" || action == "mouse_move" || action == "left_click_drag" || action == "scroll" ||
+		action == "confirm"
 	needInput := needFrame || action == "type" || action == "key"
 	if !needInput {
 		return desktop.Fail("unsupported_action", "fleet: unsupported action "+action)
@@ -349,6 +361,10 @@ func (a *Agent) desktopActionBody(body map[string]any) map[string]any {
 		}
 	}
 
+	if action == "confirm" {
+		return a.desktopConfirmBody(be, frame, body)
+	}
+
 	start := time.Now()
 	err := desktop.WithMotion(desktop.AsString(body["motion"]), func() error {
 		return a.runDesktopAction(be, frame, action, body)
@@ -360,6 +376,53 @@ func (a *Agent) desktopActionBody(body map[string]any) map[string]any {
 	a.log("info", "desktop action "+action)
 	a.mu.Unlock()
 	out := map[string]any{"ok": true, "status": "ok", "code": "", "error": "", "action_ms": time.Since(start).Milliseconds()}
+	if desktop.AsBool(body["return_screenshot"]) {
+		a.attachPostActionShot(out, body)
+	}
+	return out
+}
+
+// confirmBackend is implemented by the OS backend. It is optional so test and
+// non-desktop backends need not provide the veto-countdown click.
+type confirmBackend interface {
+	ConfirmClick(x, y int, window time.Duration) (bool, error)
+}
+
+// desktopConfirmBody runs the model-initiated confirm countdown: move to the
+// target, hold a veto window, and click only if no human intervenes. A veto is
+// a normal outcome (ok=true, confirmed=false, status="vetoed"), not an error.
+func (a *Agent) desktopConfirmBody(be desktop.Backend, frame *desktop.DesktopFrame, body map[string]any) map[string]any {
+	cb, ok := be.(confirmBackend)
+	if !ok {
+		return desktop.Fail("unsupported_action", "fleet: confirm not supported on this backend")
+	}
+	x, err := desktop.RequiredInt(body, "x")
+	if err != nil {
+		return desktop.MapErr(err)
+	}
+	y, err := desktop.RequiredInt(body, "y")
+	if err != nil {
+		return desktop.MapErr(err)
+	}
+	nx, ny, err := desktop.MapViewportToNative(*frame, x, y)
+	if err != nil {
+		return desktop.MapErr(err)
+	}
+	ms := desktop.ClampConfirmMs(desktop.AsInt(body["duration_ms"]))
+	start := time.Now()
+	confirmed, err := cb.ConfirmClick(nx, ny, time.Duration(ms)*time.Millisecond)
+	if err != nil {
+		return desktop.MapErr(err)
+	}
+	a.mu.Lock()
+	a.log("info", fmt.Sprintf("desktop confirm at %d,%d window=%dms confirmed=%v", x, y, ms, confirmed))
+	a.mu.Unlock()
+	out := map[string]any{"ok": true, "status": "ok", "code": "", "error": "",
+		"confirmed": confirmed, "countdown_ms": ms, "action_ms": time.Since(start).Milliseconds()}
+	if !confirmed {
+		out["status"] = "vetoed"
+		out["code"] = "vetoed_by_user"
+	}
 	if desktop.AsBool(body["return_screenshot"]) {
 		a.attachPostActionShot(out, body)
 	}
@@ -469,6 +532,9 @@ func (a *Agent) attachPostActionShot(out map[string]any, body map[string]any) {
 	out["screen_stable"] = res.stable
 	if res.changed {
 		out["changed_box"] = res.box
+	}
+	if desktop.DevMode() {
+		out["settle_frames"] = res.frames
 	}
 }
 

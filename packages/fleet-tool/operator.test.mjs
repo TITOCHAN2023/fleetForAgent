@@ -1211,6 +1211,50 @@ test("buildTools ships desktop_screenshot and desktop_action", () => {
   assert.equal(names.filter((n) => n === "read_screen").length, 1);
 });
 
+test("desktop_macro saves a sequence and replays it as one batch", async () => {
+  const batches = [];
+  const { rpc } = mockRpc({
+    "/v1/desktop_batch": (body) => {
+      batches.push(body);
+      return { ok: true, batch_ran: body.actions.length, batch_total: body.actions.length, image_b64: "abc" };
+    },
+  });
+  const op = createOperator({ rpc });
+  const acts = [{ action: "key", key: "ctrl+l" }, { action: "type", text: "example.com" }, { action: "key", key: "Return", until: "change" }];
+  const saved = await op.callTool("desktop_macro", { op: "save", name: "goto", actions: acts });
+  assert.equal(saved.saved, "goto");
+  assert.equal(saved.steps, 3);
+
+  const listed = await op.callTool("desktop_macro", { op: "list" });
+  assert.deepEqual(listed.macros, [{ name: "goto", steps: 3 }]);
+
+  const row = await op.callTool("desktop_macro", { op: "run", name: "goto", device_id: "pc1", motion: "instant" });
+  assert.equal(row.ok, true);
+  assert.equal(row.macro, "goto");
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].actions.length, 3);
+  assert.equal(batches[0].motion, "instant");
+  // Stored copy is independent of the caller's array (deep-ish copy of steps).
+  assert.notStrictEqual(batches[0].actions, acts);
+});
+
+test("desktop_macro run on an unknown name errors; delete reports existence", async () => {
+  const { rpc } = mockRpc({ "/v1/desktop_batch": () => ({ ok: true }) });
+  const op = createOperator({ rpc });
+  await assert.rejects(op.callTool("desktop_macro", { op: "run", name: "nope", device_id: "pc1" }), /no macro named nope/);
+  await op.callTool("desktop_macro", { op: "save", name: "m", actions: [{ action: "key", key: "Escape" }] });
+  const del = await op.callTool("desktop_macro", { op: "delete", name: "m" });
+  assert.equal(del.existed, true);
+  const del2 = await op.callTool("desktop_macro", { op: "delete", name: "m" });
+  assert.equal(del2.existed, false);
+});
+
+test("buildTools ships desktop_batch and desktop_macro", () => {
+  const names = buildTools().map((t) => t.name);
+  assert.ok(names.includes("desktop_batch"));
+  assert.ok(names.includes("desktop_macro"));
+});
+
 test("file transfer tools expose one generic endpoint model", () => {
   const tools = buildTools();
   for (const name of ["start_file_transfer", "get_file_transfer", "cancel_file_transfer"]) {

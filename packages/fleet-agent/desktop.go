@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"image"
 	"strings"
 	"time"
 
@@ -111,6 +112,10 @@ func (a *Agent) handleDesktopScreenshot(ctx context.Context, sink EnvelopeSink, 
 	a.sendDesktop(ctx, sink, env.Corr, a.desktopScreenshotBody(env.Corr, env.Body))
 }
 
+func (a *Agent) handleDesktopBatch(ctx context.Context, sink EnvelopeSink, env Envelope) {
+	a.sendDesktop(ctx, sink, env.Corr, a.desktopBatchBody(env.Body))
+}
+
 func (a *Agent) handleDesktopAction(ctx context.Context, sink EnvelopeSink, env Envelope) {
 	result := a.desktopActionBody(env.Body)
 	if action := strings.ToLower(strings.TrimSpace(desktop.AsString(env.Body["action"]))); action != "wait" {
@@ -158,19 +163,30 @@ func (a *Agent) desktopScreenshotBody(corr string, body map[string]any) map[stri
 	if err != nil {
 		return desktop.MapErr(err)
 	}
+	return a.frameBodyFromCapture(corr, img, info, maxW, maxH)
+}
+
+// frameBodyFromCapture turns one capture into a screenshot result and makes it
+// the frame later coordinates refer to.
+func (a *Agent) frameBodyFromCapture(corr string, img *image.RGBA, info desktop.DisplayInfo, maxW, maxH int) map[string]any {
 	if img == nil {
 		return desktop.Fail("capture_failed", "fleet: empty capture")
 	}
 	if desktop.BlankFrame(img) {
 		return desktop.Fail("capture_failed", "fleet: blank capture (fullscreen or protected window)")
 	}
+	sig := desktop.Signature(img)
 	_, fr, err := desktop.NormalizeDesktop(img, info.ID, info.Scale, maxW, maxH)
 	if err != nil {
 		return desktop.Fail("capture_failed", "fleet: "+err.Error())
 	}
 	fr.ID = corr
+	if fr.ID == "" {
+		fr.ID = fmt.Sprintf("f%d", time.Now().UnixNano())
+	}
 
 	a.mu.Lock()
+	a.lastSig = &sig
 	unchanged := a.lastDigest != "" && a.lastDigest == fr.Digest && a.lastFrame != nil
 	if unchanged {
 		fr.ID = a.lastFrame.ID
@@ -181,10 +197,88 @@ func (a *Agent) desktopScreenshotBody(corr string, body map[string]any) map[stri
 	}
 	a.log("info", fmt.Sprintf("desktop screenshot %dx%d jpeg %dKB ok", fr.ViewportW, fr.ViewportH, fr.Bytes/1024))
 	out := desktop.FrameBody(fr, unchanged)
+	out["captured_at"] = time.Now().UnixMilli()
 	if !unchanged {
 		out["image_b64"] = base64.StdEncoding.EncodeToString(fr.JPEG)
 	}
 	a.mu.Unlock()
+	return out
+}
+
+// desktopBatchMax caps how many actions one batch runs.
+const desktopBatchMax = 40
+
+// desktopBatchBody runs a sequence of actions locally and returns one
+// screenshot (or the first failing step). This is the main latency win: the
+// model spends one turn on many steps instead of one turn per step.
+//
+// body.actions: array of action objects, each like desktop_action (action,
+// x, y, text, key, motion, ...), plus optional per-step "until" (none|change|
+// stable; default none) and "settle_ms" to pause/watch between steps. A
+// top-level motion/frame_id applies to steps that omit their own.
+func (a *Agent) desktopBatchBody(body map[string]any) map[string]any {
+	raw, ok := body["actions"].([]any)
+	if !ok || len(raw) == 0 {
+		return desktop.Fail("bad_request", "fleet: actions required (non-empty array)")
+	}
+	if len(raw) > desktopBatchMax {
+		return desktop.Fail("bad_request", fmt.Sprintf("fleet: too many actions (%d > %d)", len(raw), desktopBatchMax))
+	}
+	defMotion := desktop.AsString(body["motion"])
+	defFrame := desktop.AsString(body["frame_id"])
+	steps := make([]map[string]any, 0, len(raw))
+	for i, it := range raw {
+		m, ok := it.(map[string]any)
+		if !ok {
+			return desktop.Fail("bad_request", fmt.Sprintf("fleet: actions[%d] not an object", i))
+		}
+		steps = append(steps, m)
+	}
+	a.mu.Lock()
+	be := a.desktopIO()
+	a.mu.Unlock()
+	start := time.Now()
+	for i, m := range steps {
+		if m["motion"] == nil && defMotion != "" {
+			m["motion"] = defMotion
+		}
+		if m["frame_id"] == nil && defFrame != "" && i == 0 {
+			m["frame_id"] = defFrame // only the first step is tied to the model's frame
+		}
+		delete(m, "return_screenshot")
+		res := a.desktopActionBody(m)
+		if ok, _ := res["ok"].(bool); !ok {
+			res["batch_failed_at"] = i
+			res["batch_ran"] = i
+			res["batch_total"] = len(steps)
+			a.attachPostActionShot(res, body)
+			return res
+		}
+		until := strings.ToLower(strings.TrimSpace(desktop.AsString(m["until"])))
+		if settleMs, has := desktop.IntFrom(m["settle_ms"]); has && settleMs > 0 {
+			limit := time.Duration(settleMs) * time.Millisecond
+			if limit > desktopSettleMax {
+				limit = desktopSettleMax
+			}
+			mode := "settle"
+			if until == "change" || until == "stable" {
+				mode = until
+			}
+			if _, err := a.watchScreen(be, mode, limit); err != nil {
+				out := desktop.Fail("capture_failed", "fleet: "+err.Error())
+				out["batch_failed_at"] = i
+				return out
+			}
+		} else if until == "change" || until == "stable" {
+			if _, err := a.watchScreen(be, until, desktopSettleMax); err != nil {
+				out := desktop.Fail("capture_failed", "fleet: "+err.Error())
+				out["batch_failed_at"] = i
+				return out
+			}
+		}
+	}
+	out := map[string]any{"ok": true, "status": "ok", "code": "", "error": "", "batch_ran": len(steps), "batch_total": len(steps), "action_ms": time.Since(start).Milliseconds()}
+	a.attachPostActionShot(out, body)
 	return out
 }
 
@@ -201,7 +295,12 @@ func (a *Agent) desktopActionBody(body map[string]any) map[string]any {
 		if ms > 0 {
 			time.Sleep(time.Duration(ms) * time.Millisecond)
 		}
-		return map[string]any{"ok": true, "status": "ok", "code": "", "error": ""}
+		out := map[string]any{"ok": true, "status": "ok", "code": "", "error": ""}
+		if desktop.AsBool(body["return_screenshot"]) {
+			shotBody := map[string]any{"settle_ms": 0, "max_width": body["max_width"], "max_height": body["max_height"]}
+			a.attachPostActionShot(out, shotBody)
+		}
+		return out
 	}
 
 	needFrame := action == "left_click" || action == "right_click" || action == "double_click" ||
@@ -250,14 +349,142 @@ func (a *Agent) desktopActionBody(body map[string]any) map[string]any {
 		}
 	}
 
-	err := a.runDesktopAction(be, frame, action, body)
+	start := time.Now()
+	err := desktop.WithMotion(desktop.AsString(body["motion"]), func() error {
+		return a.runDesktopAction(be, frame, action, body)
+	})
 	if err != nil {
 		return desktop.MapErr(err)
 	}
 	a.mu.Lock()
 	a.log("info", "desktop action "+action)
 	a.mu.Unlock()
-	return map[string]any{"ok": true, "status": "ok", "code": "", "error": ""}
+	out := map[string]any{"ok": true, "status": "ok", "code": "", "error": "", "action_ms": time.Since(start).Milliseconds()}
+	if desktop.AsBool(body["return_screenshot"]) {
+		a.attachPostActionShot(out, body)
+	}
+	return out
+}
+
+// Post-action settle: instead of a fixed sleep, watch the screen. Return as
+// soon as it changed (versus the frame the model last saw) and then held
+// still, or after watchQuietNoChange with no change at all, or at settle_ms.
+const (
+	desktopSettleDefault = 1500 * time.Millisecond
+	desktopSettleMax     = 10 * time.Second
+	watchPoll            = 40 * time.Millisecond
+	watchQuietNoChange   = 400 * time.Millisecond
+)
+
+type watchResult struct {
+	img     *image.RGBA
+	info    desktop.DisplayInfo
+	changed bool
+	stable  bool
+	box     [4]float64
+	waited  time.Duration
+	frames  int
+}
+
+// watchScreen polls captures. mode "settle": changed-then-stable or quiet;
+// "change": first change; "stable": two consecutive near-identical captures.
+func (a *Agent) watchScreen(be desktop.Backend, mode string, limit time.Duration) (watchResult, error) {
+	a.mu.Lock()
+	var base *desktop.Sig
+	if a.lastSig != nil {
+		cp := *a.lastSig
+		base = &cp
+	}
+	a.mu.Unlock()
+	start := time.Now()
+	var res watchResult
+	var prev *desktop.Sig
+	for {
+		img, info, err := be.Capture()
+		if err != nil {
+			return res, err
+		}
+		sig := desktop.Signature(img)
+		res.img, res.info, res.frames = img, info, res.frames+1
+		res.waited = time.Since(start)
+		if base != nil {
+			if d := desktop.Diff(*base, sig); d.Changed >= desktop.WatchChangedMin {
+				res.changed, res.box = true, d.Box
+			}
+		}
+		if prev != nil {
+			res.stable = desktop.Diff(*prev, sig).Changed < desktop.WatchChangedMin
+		}
+		switch mode {
+		case "change":
+			if res.changed {
+				return res, nil
+			}
+		case "stable":
+			if res.stable {
+				return res, nil
+			}
+		default: // settle
+			if res.stable && (res.changed || res.waited >= watchQuietNoChange) {
+				return res, nil
+			}
+		}
+		if res.waited >= limit {
+			return res, nil
+		}
+		prev = &sig
+		time.Sleep(watchPoll)
+	}
+}
+
+// attachPostActionShot adds a fresh screenshot to a successful action result
+// so the model sees the outcome without a second tool call (and model turn).
+func (a *Agent) attachPostActionShot(out map[string]any, body map[string]any) {
+	settle := desktopSettleDefault
+	if v, ok := desktop.IntFrom(body["settle_ms"]); ok && v >= 0 {
+		settle = time.Duration(v) * time.Millisecond
+	}
+	if settle > desktopSettleMax {
+		settle = desktopSettleMax
+	}
+	a.mu.Lock()
+	v, _ := a.desktopVerdict(desktopKindShot)
+	be := a.desktopIO()
+	a.mu.Unlock()
+	if v != permitProceed {
+		// ask/off: go through the normal screenshot path (prompts or refuses).
+		shot := a.desktopScreenshotBody("", body)
+		mergeShot(out, shot)
+		return
+	}
+	res, err := a.watchScreen(be, "settle", settle)
+	if err != nil {
+		out["screenshot_error"] = err.Error()
+		return
+	}
+	shot := a.frameBodyFromCapture("", res.img, res.info, desktop.AsInt(body["max_width"]), desktop.AsInt(body["max_height"]))
+	mergeShot(out, shot)
+	out["settle_ms"] = res.waited.Milliseconds()
+	out["screen_changed"] = res.changed
+	out["screen_stable"] = res.stable
+	if res.changed {
+		out["changed_box"] = res.box
+	}
+}
+
+func mergeShot(out, shot map[string]any) {
+	if ok, _ := shot["ok"].(bool); !ok {
+		out["screenshot_error"] = shot["error"]
+		out["screenshot_code"] = shot["code"]
+		return
+	}
+	for k, v := range shot {
+		switch k {
+		case "ok", "status", "code", "error":
+			continue
+		}
+		out[k] = v
+	}
 }
 
 func (a *Agent) runDesktopAction(be desktop.Backend, frame *desktop.DesktopFrame, action string, body map[string]any) error {

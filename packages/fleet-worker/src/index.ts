@@ -961,7 +961,7 @@ async function handleAuthorizedOperatorRequest(
   }
 
   if (
-    (url.pathname === "/v1/desktop_screenshot" || url.pathname === "/v1/desktop_action") &&
+    (url.pathname === "/v1/desktop_screenshot" || url.pathname === "/v1/desktop_action" || url.pathname === "/v1/desktop_batch") &&
     request.method === "POST"
   ) {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
@@ -3011,9 +3011,15 @@ export class DeviceDO implements DurableObject {
         return json(unsupportedCapBody({ agentVer: att.agentVer ?? "", os: att.os ?? "" }), 409);
       }
       const plan = (await request.json()) as { type?: string; body?: Record<string, unknown> };
-      const type = plan.type === "desktop_action" ? "desktop_action" : "desktop_screenshot";
+      const type =
+        plan.type === "desktop_action" || plan.type === "desktop_batch"
+          ? plan.type
+          : "desktop_screenshot";
       const corr = crypto.randomUUID();
-      const pending = this.waitDesktop(corr, DESKTOP_WAIT_MS);
+      const actionCount = Array.isArray(plan.body?.actions) ? (plan.body!.actions as unknown[]).length : 1;
+      const waitMs =
+        type === "desktop_batch" ? Math.min(90_000, DESKTOP_WAIT_MS + 3_000 * actionCount) : DESKTOP_WAIT_MS;
+      const pending = this.waitDesktop(corr, waitMs);
       ws.send(JSON.stringify(envelope(type, plan.body ?? {}, corr)));
       const got = await pending;
       if (!got) return json({ error: "timeout", code: "TIMEOUT" }, 409);
@@ -3725,6 +3731,19 @@ function desktopPlan(
       body: { max_width: body.max_width, max_height: body.max_height },
     };
   }
+  if (path.endsWith("desktop_batch")) {
+    return {
+      type: "desktop_batch",
+      body: {
+        actions: body.actions,
+        motion: body.motion,
+        settle_ms: body.settle_ms,
+        frame_id: body.frame_id,
+        max_width: body.max_width,
+        max_height: body.max_height,
+      },
+    };
+  }
   return {
     type: "desktop_action",
     body: {
@@ -3740,6 +3759,11 @@ function desktopPlan(
       scroll_y: body.scroll_y,
       duration_ms: body.duration_ms,
       frame_id: body.frame_id,
+      motion: body.motion,
+      return_screenshot: body.return_screenshot,
+      settle_ms: body.settle_ms,
+      max_width: body.max_width,
+      max_height: body.max_height,
     },
   };
 }

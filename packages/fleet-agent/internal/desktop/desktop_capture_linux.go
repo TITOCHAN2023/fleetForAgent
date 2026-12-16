@@ -112,6 +112,9 @@ func linuxGrab() (image.Image, error) {
 			last = err
 			continue
 		}
+		// scrot >= 1.x never overwrites: it would write tmp_000.png and leave
+		// tmp empty. Keep the unique name but let the tool create the file.
+		_ = os.Remove(tmp)
 		cmd := exec.Command(args[0], args[1:]...)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr

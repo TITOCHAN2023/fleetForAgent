@@ -314,3 +314,59 @@ func TestApproveDesktopInputSetsExpiry(t *testing.T) {
 		t.Fatalf("granted=%v expires=%v", a.desktopInputGranted, a.desktopInputExpires)
 	}
 }
+
+func TestDesktopBatchRunsAllAndReturnsOneShot(t *testing.T) {
+	f := &fakeDesk{}
+	a := &Agent{enabled: true, permit: PermitAllow, backend: f}
+	// seed a frame the batch's coordinates refer to
+	a.desktopScreenshotBody("f0", map[string]any{})
+	res := a.desktopBatchBody(map[string]any{
+		"frame_id": "f0",
+		"motion":   "instant",
+		"actions": []any{
+			map[string]any{"action": "left_click", "x": 10, "y": 10},
+			map[string]any{"action": "type", "text": "hi"},
+			map[string]any{"action": "key", "key": "Return"},
+		},
+	})
+	if ok, _ := res["ok"].(bool); !ok {
+		t.Fatalf("batch failed: %v", res)
+	}
+	if res["batch_ran"] != 3 {
+		t.Fatalf("batch_ran=%v want 3", res["batch_ran"])
+	}
+	if len(f.clicks) != 1 || len(f.typed) != 1 || len(f.keys) != 1 {
+		t.Fatalf("not all actions ran: clicks=%v typed=%v keys=%v", f.clicks, f.typed, f.keys)
+	}
+	if _, ok := res["frame_id"]; !ok {
+		t.Fatalf("batch result missing post-action screenshot: %v", res)
+	}
+}
+
+func TestDesktopBatchStopsAtStaleFrame(t *testing.T) {
+	f := &fakeDesk{}
+	a := &Agent{enabled: true, permit: PermitAllow, backend: f}
+	a.desktopScreenshotBody("f0", map[string]any{})
+	res := a.desktopBatchBody(map[string]any{
+		"frame_id": "wrong",
+		"actions":  []any{map[string]any{"action": "left_click", "x": 1, "y": 1}},
+	})
+	if res["code"] != "stale_frame" {
+		t.Fatalf("code=%v want stale_frame", res["code"])
+	}
+	if len(f.clicks) != 0 {
+		t.Fatalf("stale batch should not click, got %v", f.clicks)
+	}
+}
+
+func TestWatchSignatureDetectsChange(t *testing.T) {
+	a := solid(640, 360, color.RGBA{R: 10, G: 10, B: 10, A: 255})
+	sa := desktop.Signature(a)
+	if d := desktop.Diff(sa, sa); d.Changed != 0 {
+		t.Fatalf("identical frames differ: %d", d.Changed)
+	}
+	b := solid(640, 360, color.RGBA{R: 200, G: 200, B: 200, A: 255})
+	if d := desktop.Diff(sa, desktop.Signature(b)); d.Changed < 100 {
+		t.Fatalf("full repaint only changed %d tiles", d.Changed)
+	}
+}

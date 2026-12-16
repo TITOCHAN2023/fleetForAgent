@@ -15,6 +15,9 @@ func resolvePointerStart(dev pointerDevice) vec2 {
 
 func pointerClickAt(x, y int, button pointerButton, count int) error {
 	dev, overlay := nativePointer()
+	if err := takeoverGate(dev); err != nil {
+		return err
+	}
 	from := resolvePointerStart(dev)
 	to := vec2{float64(x), float64(y)}
 	script := planClickScript(from, to, nativeMotionBounds(), button, count)
@@ -23,6 +26,9 @@ func pointerClickAt(x, y int, button pointerButton, count int) error {
 
 func pointerMoveAt(x, y int) error {
 	dev, overlay := nativePointer()
+	if err := takeoverGate(dev); err != nil {
+		return err
+	}
 	from := resolvePointerStart(dev)
 	to := vec2{float64(x), float64(y)}
 	return playPointerOn(dev, overlay, planMoveScript(from, to, nativeMotionBounds()))
@@ -30,6 +36,9 @@ func pointerMoveAt(x, y int) error {
 
 func pointerDragAt(x, y, x2, y2 int) error {
 	dev, overlay := nativePointer()
+	if err := takeoverGate(dev); err != nil {
+		return err
+	}
 	from := resolvePointerStart(dev)
 	a := vec2{float64(x), float64(y)}
 	b := vec2{float64(x2), float64(y2)}

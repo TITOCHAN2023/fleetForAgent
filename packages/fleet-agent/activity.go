@@ -84,7 +84,7 @@ func activityKind(t string) string {
 	switch t {
 	case "plugin", "plugin_result", "plugin_accepted":
 		return "plugin"
-	case "desktop_action", "desktop_screenshot", "desktop", "typed", "type":
+	case "desktop_action", "desktop_batch", "desktop_screenshot", "desktop", "typed", "type":
 		return "desktop"
 	case "run", "result", "accepted":
 		return "command"

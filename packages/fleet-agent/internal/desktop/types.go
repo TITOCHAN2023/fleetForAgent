@@ -61,6 +61,23 @@ func AsInt(v any) int {
 	return n
 }
 
+func AsBool(v any) bool {
+	switch t := v.(type) {
+	case bool:
+		return t
+	case string:
+		switch strings.ToLower(strings.TrimSpace(t)) {
+		case "1", "true", "yes", "on":
+			return true
+		}
+	case float64:
+		return t != 0
+	case int:
+		return t != 0
+	}
+	return false
+}
+
 func IntFrom(v any) (int, bool) {
 	switch n := v.(type) {
 	case int:
@@ -155,8 +172,18 @@ func (osBackend) Drag(x, y, x2, y2 int) error {
 	return pointerDragAt(x, y, x2, y2)
 }
 func (osBackend) Scroll(x, y, dx, dy int) error { return nativeScroll(x, y, dx, dy) }
-func (osBackend) TypeText(text string) error    { return nativeTypeText(text) }
-func (osBackend) Key(spec string) error         { return nativeKey(spec) }
+func (osBackend) TypeText(text string) error {
+	if err := takeoverGateNative(); err != nil {
+		return err
+	}
+	return nativeTypeText(text)
+}
+func (osBackend) Key(spec string) error {
+	if err := takeoverGateNative(); err != nil {
+		return err
+	}
+	return nativeKey(spec)
+}
 
 func NewOSBackend() Backend {
 	if b := newAndroidBridgeBackend(); b != nil {

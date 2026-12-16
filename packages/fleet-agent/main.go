@@ -181,6 +181,7 @@ type Agent struct {
 	desktopDeniedOnce        bool
 	lastFrame                *desktop.DesktopFrame
 	lastDigest               string
+	lastSig                  *desktop.Sig // tile grid of the last frame the model saw
 	shotTimes                []time.Time
 	actTimes                 []time.Time
 	backend                  desktop.Backend
@@ -874,7 +875,7 @@ func (a *Agent) dispatchEnvelope(ctx context.Context, sink EnvelopeSink, env Env
 		}()
 	case "desktop_screenshot":
 		a.goWork(func() { a.handleDesktopScreenshot(ctx, sink, env) })
-	case "desktop_action":
+	case "desktop_action", "desktop_batch":
 		a.goWork(func() { a.dispatchInput(ctx, sink, env) })
 	case "plugin":
 		a.handlePlugin(ctx, sink, env)

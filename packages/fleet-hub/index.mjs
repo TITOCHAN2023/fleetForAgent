@@ -484,7 +484,7 @@ export function createHub({
     }
 
     if (
-      (url.pathname === "/v1/desktop_screenshot" || url.pathname === "/v1/desktop_action") &&
+      (url.pathname === "/v1/desktop_screenshot" || url.pathname === "/v1/desktop_action" || url.pathname === "/v1/desktop_batch") &&
       req.method === "POST"
     ) {
       if (!body.device_id) {
@@ -508,6 +508,8 @@ export function createHub({
       const plan =
         url.pathname.endsWith("desktop_screenshot") || body.action === "screenshot"
           ? { type: "desktop_screenshot", body: { max_width: body.max_width, max_height: body.max_height } }
+          : url.pathname.endsWith("desktop_batch")
+          ? { type: "desktop_batch", body: { actions: body.actions, motion: body.motion, settle_ms: body.settle_ms, frame_id: body.frame_id, max_width: body.max_width, max_height: body.max_height } }
           : {
               type: "desktop_action",
               body: {
@@ -523,10 +525,19 @@ export function createHub({
                 scroll_y: body.scroll_y,
                 duration_ms: body.duration_ms,
                 frame_id: body.frame_id,
+                motion: body.motion,
+                return_screenshot: body.return_screenshot,
+                settle_ms: body.settle_ms,
+                max_width: body.max_width,
+                max_height: body.max_height,
               },
             };
       const corr = randomUUID();
-      const pending = waitDesktop(corr, desktopWaitMs);
+      const waitMs =
+        plan.type === "desktop_batch"
+          ? Math.min(90_000, desktopWaitMs + 3_000 * (Array.isArray(body.actions) ? body.actions.length : 1))
+          : desktopWaitMs;
+      const pending = waitDesktop(corr, waitMs);
       live.send(JSON.stringify(envelope(plan.type, plan.body, corr)));
       const got = await pending;
       if (!got) {

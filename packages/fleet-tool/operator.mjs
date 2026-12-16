@@ -102,7 +102,7 @@ export function shQuote(value) {
 }
 
 export const MCP_INSTRUCTIONS =
-  "Fleet: remote Windows/Linux/macOS machines via a cloud hub. list_computers, then set_computer (or pass device_id). run waits up to 30s; if the text is still running, call wait — do not run again. After a lost response or session restart, use recover_session/get_result to inspect actual device state. Unknown is not failure or permission to retry; never rerun automatically. Recovery restores handles and observations, not shell variables or dead processes. Official plugin execution and software changes follow the target Agent permit: off refuses, ask prompts locally, allow runs without another click; poll get_plugin_task with its corr. start_file_transfer creates direct-only file transfer; Tool endpoints require this local stdio process, while device-to-device also works through remote MCP. Hub tokens are flt_1 values minted in website Settings. Stdio uses Fleet-OAEP; remote /mcp uses Streamable HTTP and /mcp/sse keeps classic SSE compatibility.";
+  "Fleet: remote Windows/Linux/macOS machines via a cloud hub. list_computers, then set_computer (or pass device_id). run waits up to 30s; if the text is still running, call wait — do not run again. After a lost response or session restart, use recover_session/get_result to inspect actual device state. Unknown is not failure or permission to retry; never rerun automatically. Recovery restores handles and observations, not shell variables or dead processes. Official plugin execution and software changes follow the target Agent permit: off refuses, ask prompts locally, allow runs without another click; poll get_plugin_task with its corr. start_file_transfer creates direct-only file transfer; Tool endpoints require this local stdio process, while device-to-device also works through remote MCP. Hub tokens are flt_1 values minted in website Settings. Stdio uses Fleet-OAEP; remote /mcp uses Streamable HTTP and /mcp/sse keeps classic SSE compatibility. Desktop: GUI steps are the slowest path. Use run or a plugin for anything a command can do (open an app or URL, find or edit files, change settings, read text), and keep desktop_* for what only the screen can do. desktop_action already returns the post-action screenshot, so do not call desktop_screenshot after it. Prefer keyboard shortcuts and type over many clicks. On interrupted_by_user, a person is at the machine: stop and wait.";
 
 export function buildPrompts() {
   return [
@@ -658,7 +658,7 @@ export function buildTools() {
     {
       name: "desktop_action",
       description:
-        "HID on the primary display. x,y required for click/move/drag/scroll (pixels of the last screenshot, top-left origin, not native). left_click_drag also needs x2,y2. Actions: screenshot, left_click, right_click, double_click, middle_click, mouse_move, left_click_drag, scroll, type, key, wait. Optional frame_id from the screenshot. Requires computer_use. Not the pane tool type. Optional device_id after set_computer.",
+        "HID on the primary display. Returns a post-action screenshot by default. If code is interrupted_by_user, a person is using the machine: stop, wait, take a new screenshot, never fight for the cursor. x,y required for click/move/drag/scroll (pixels of the last screenshot, top-left origin, not native). left_click_drag also needs x2,y2. Actions: screenshot, left_click, right_click, double_click, middle_click, mouse_move, left_click_drag, scroll, type, key, wait. Optional frame_id from the screenshot. Requires computer_use. Not the pane tool type. Optional device_id after set_computer.",
       inputSchema: {
         type: "object",
         properties: {
@@ -678,8 +678,35 @@ export function buildTools() {
           scroll_y: { type: "number" },
           duration_ms: { type: "number" },
           frame_id: { type: "string" },
+          return_screenshot: { type: "boolean", description: "Default true: after the action, wait settle_ms and return a fresh screenshot (same fields as desktop_screenshot, with a new frame_id) in this result. No separate desktop_screenshot call needed. unchanged:true means the screen did not change." },
+          settle_ms: { type: "number", description: "Wait before the post-action screenshot. Default 300, max 5000." },
+          motion: { type: "string", description: "Pointer animation: fast (default, ~0.2s click), instant (no animation), human (slow visible path, for people watching)." },
+          max_width: { type: "number", description: "Long-edge cap for the post-action screenshot." },
+          max_height: { type: "number" },
         },
         required: ["action"],
+      },
+    },
+    {
+      name: "desktop_batch",
+      description:
+        "Run several desktop_action steps on the device in one call, returning a single post-action screenshot (or the first failing step). This is the fast path: the model sends many steps and spends one turn, not one turn per click. Each step is a desktop_action object (action, x, y, text, key, motion, ...) plus optional per-step until (none|change|stable) and settle_ms to pause/watch for the screen to react before the next step. Coordinates are pixels of the last screenshot; pass frame_id so a stale frame is rejected before anything runs. Stops at the first failing or interrupted step and reports batch_failed_at. Up to 40 steps. Requires computer_use.",
+      inputSchema: {
+        type: "object",
+        required: ["actions"],
+        properties: {
+          device_id: deviceId,
+          actions: {
+            type: "array",
+            description: "Ordered desktop_action objects. Example: [{action:'left_click',x:40,y:72},{action:'key',key:'ctrl+a'},{action:'type',text:'example.com'},{action:'key',key:'Return',until:'change'}]",
+            items: { type: "object" },
+          },
+          motion: { type: "string", description: "Default pointer animation for steps that omit it: fast (default), instant, human." },
+          frame_id: { type: "string", description: "frame_id of the screenshot the coordinates came from; checked before the first step." },
+          settle_ms: { type: "number", description: "Max wait for the final screen to settle before the returned screenshot." },
+          max_width: { type: "number" },
+          max_height: { type: "number" },
+        },
       },
     },
     {
@@ -1209,14 +1236,27 @@ export function createOperator({
     if (name === "desktop_action") {
       const { id: deviceId } = await targetDevice(args, trace, hooks.signal);
       const body = { device_id: deviceId, action: args.action };
-      for (const k of ["x", "y", "x2", "y2", "text", "key", "keys", "scroll_x", "scroll_y", "duration_ms", "frame_id"]) {
+      for (const k of ["x", "y", "x2", "y2", "text", "key", "keys", "scroll_x", "scroll_y", "duration_ms", "frame_id", "motion", "settle_ms", "max_width", "max_height"]) {
         if (args[k] != null) body[k] = args[k];
       }
+      // Default on: the model sees the outcome in the same call instead of
+      // spending another turn on desktop_screenshot.
+      body.return_screenshot = args.return_screenshot !== false;
       if (body.key && body.keys) {
         // key wins when both are set
         delete body.keys;
       }
       const row = await desktopCall(trace, "/v1/desktop_action", body, callRpc, hooks.signal);
+      return withDev(withDevice(row, deviceId), trace);
+    }
+
+    if (name === "desktop_batch") {
+      const { id: deviceId } = await targetDevice(args, trace, hooks.signal);
+      const body = { device_id: deviceId, actions: args.actions };
+      for (const k of ["motion", "frame_id", "settle_ms", "max_width", "max_height"]) {
+        if (args[k] != null) body[k] = args[k];
+      }
+      const row = await desktopCall(trace, "/v1/desktop_batch", body, callRpc, hooks.signal);
       return withDev(withDevice(row, deviceId), trace);
     }
 

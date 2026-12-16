@@ -78,6 +78,8 @@ func (a *Agent) dispatchInput(ctx context.Context, sink EnvelopeSink, env Envelo
 		a.handleType(ctx, wrapped, env.Corr, id, stringBody(env.Body, "keys"), stringBody(env.Body, "key"), envelopeFingerprint(env.Body))
 	case "desktop_action":
 		a.handleDesktopAction(ctx, wrapped, env)
+	case "desktop_batch":
+		a.handleDesktopBatch(ctx, wrapped, env)
 	}
 }
 

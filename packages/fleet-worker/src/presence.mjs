@@ -175,6 +175,7 @@ export function hasComputerUse(row) {
 }
 
 export const DESKTOP_PATHS = Object.freeze(["/v1/desktop_screenshot", "/v1/desktop_action", "/v1/desktop_batch"]);
+export const DESKTOP_TYPES = Object.freeze(["desktop_screenshot", "desktop_action", "desktop_batch"]);
 
 const pick = (body, keys) => Object.fromEntries(keys.map((k) => [k, body[k]]));
 const SHOT_KEYS = ["max_width", "max_height"];
@@ -213,6 +214,15 @@ export function unsupportedCapBody(row, missing = COMPUTER_USE_CAP) {
     agentVer: row && row.agentVer != null ? row.agentVer : "",
     os: row && row.os != null ? row.os : "",
   };
+}
+
+/** The 409 body if row's agent cannot take a desktop request of type, else null. */
+export function desktopCapGap(row, type) {
+  if (!hasComputerUse(row)) return unsupportedCapBody(row);
+  // Older agents silently drop an unknown envelope: fail fast instead of
+  // making the caller wait out the whole batch budget.
+  if (type === "desktop_batch" && !hasDesktopBatch(row)) return unsupportedCapBody(row, DESKTOP_BATCH_CAP);
+  return null;
 }
 
 /** Same fields list_computers already returns. Strips userId and anything else. */

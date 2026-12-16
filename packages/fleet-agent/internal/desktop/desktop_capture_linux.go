@@ -180,6 +180,7 @@ func nativeScroll(x, y, dx, dy int) error {
 	return nil
 }
 
+// linuxTypeWait is mirrored in fleet-worker/src/presence.mjs (TYPE_MAX_MS).
 const linuxTypeWait = 6 * time.Second
 
 func nativeTypeText(text string) error {

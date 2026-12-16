@@ -72,10 +72,7 @@ func takeoverQuiet() time.Duration {
 // (FLEET_TAKEOVER is not off).
 func TakeoverEnabled() bool { return !takeoverDisabled() }
 
-func takeoverDisabled() bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv("FLEET_TAKEOVER")))
-	return v == "0" || v == "off" || v == "false"
-}
+func takeoverDisabled() bool { return !envFlag("FLEET_TAKEOVER", true) }
 
 func errInterrupted(wait time.Duration) error {
 	ms := wait.Milliseconds()
@@ -149,7 +146,7 @@ func takeoverCheck(dev pointerDevice, expect vec2) error {
 	return nil
 }
 
-// TakeoverGateKeyboard guards type/key actions on the OS backend.
+// takeoverGateNative guards type/key actions on the OS backend.
 func takeoverGateNative() error {
 	dev, _ := nativePointer()
 	return takeoverGate(dev)

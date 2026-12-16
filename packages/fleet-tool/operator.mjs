@@ -533,6 +533,26 @@ function waitMsSchema({ defaultMs, role }) {
   };
 }
 
+// Mirrors fleet-agent desktop.go desktopBatchMax / desktopBatchDeadline.
+export const DESKTOP_BATCH_MAX = 40;
+const DESKTOP_BATCH_SECONDS = 65;
+const DESKTOP_ACTION_KEYS = ["x", "y", "x2", "y2", "text", "key", "keys", "scroll_x", "scroll_y", "duration_ms", "frame_id", "motion", "settle_ms", "max_width", "max_height"];
+const DESKTOP_BATCH_KEYS = ["motion", "frame_id", "settle_ms", "max_width", "max_height"];
+
+/** The keys of args that are set (not null/undefined). */
+function pickDefined(args, keys) {
+  return Object.fromEntries(keys.filter((k) => args[k] != null).map((k) => [k, args[k]]));
+}
+
+/** Schema properties desktop_batch and desktop_macro run share. */
+const batchRunProps = {
+  motion: { type: "string", description: "Default pointer animation for steps that omit it: fast (default), instant, human." },
+  frame_id: { type: "string", description: "frame_id of the screenshot the coordinates came from; checked before the first step." },
+  settle_ms: { type: "number", description: "Max wait for the final screen to settle before the returned screenshot." },
+  max_width: { type: "number" },
+  max_height: { type: "number" },
+};
+
 /**
  * Agents older than return_screenshot ignore it and answer without an image.
  * Say so, so the model does not act blind on the "already returns the
@@ -701,7 +721,7 @@ export function buildTools() {
     {
       name: "desktop_batch",
       description:
-        "Run several desktop_action steps on the device in one call, returning a single screenshot of where it ended. This is the fast path: the model sends many steps and spends one turn, not one turn per click. Each step is a desktop_action object (action, x, y, text, key, motion, ...) plus optional per-step until (none|change|stable) and settle_ms to pause/watch for the screen to react before the next step. Every step is checked before the first runs; a malformed one rejects the whole batch. Coordinates are pixels of the last screenshot; pass frame_id so a stale frame is rejected before anything runs. Stops at the first failing, interrupted or vetoed step: batch_failed_at is that step's index, batch_ran is how many steps already sent input (resume from index batch_ran only after looking at the returned screenshot), batch_failed_phase is action, watch, deadline or vetoed. Up to 40 steps and about 65s. Requires computer_use and an agent with the desktop_batch cap.",
+        `Run several desktop_action steps on the device in one call, returning a single screenshot of where it ended. This is the fast path: the model sends many steps and spends one turn, not one turn per click. Each step is a desktop_action object (action, x, y, text, key, motion, ...) plus optional per-step until (none|change|stable) and settle_ms to pause/watch for the screen to react before the next step. Every step is checked before the first runs; a malformed one rejects the whole batch. Coordinates are pixels of the last screenshot; pass frame_id so a stale frame is rejected before anything runs. Stops at the first failing, interrupted or vetoed step: batch_failed_at is that step's index, batch_ran is how many steps already sent input (resume from index batch_ran only after looking at the returned screenshot), batch_failed_phase is action, watch, deadline or vetoed. Up to ${DESKTOP_BATCH_MAX} steps and about ${DESKTOP_BATCH_SECONDS}s. Requires computer_use and an agent with the desktop_batch cap.`,
       inputSchema: {
         type: "object",
         required: ["actions"],
@@ -712,11 +732,7 @@ export function buildTools() {
             description: "Ordered desktop_action objects. Example: [{action:'left_click',x:40,y:72},{action:'key',key:'ctrl+a'},{action:'type',text:'example.com'},{action:'key',key:'Return',until:'change'}]",
             items: { type: "object" },
           },
-          motion: { type: "string", description: "Default pointer animation for steps that omit it: fast (default), instant, human." },
-          frame_id: { type: "string", description: "frame_id of the screenshot the coordinates came from; checked before the first step." },
-          settle_ms: { type: "number", description: "Max wait for the final screen to settle before the returned screenshot." },
-          max_width: { type: "number" },
-          max_height: { type: "number" },
+          ...batchRunProps,
         },
       },
     },
@@ -736,11 +752,7 @@ export function buildTools() {
             items: { type: "object" },
           },
           device_id: deviceId,
-          motion: { type: "string", description: "run: default pointer animation (fast|instant|human)." },
-          frame_id: { type: "string", description: "run: frame_id of a fresh screenshot, checked before the first step." },
-          settle_ms: { type: "number", description: "run: max wait for the final screen to settle." },
-          max_width: { type: "number" },
-          max_height: { type: "number" },
+          ...batchRunProps,
         },
       },
     },
@@ -1274,10 +1286,7 @@ export function createOperator({
 
     if (name === "desktop_action") {
       const { id: deviceId } = await targetDevice(args, trace, hooks.signal);
-      const body = { device_id: deviceId, action: args.action };
-      for (const k of ["x", "y", "x2", "y2", "text", "key", "keys", "scroll_x", "scroll_y", "duration_ms", "frame_id", "motion", "settle_ms", "max_width", "max_height"]) {
-        if (args[k] != null) body[k] = args[k];
-      }
+      const body = { device_id: deviceId, action: args.action, ...pickDefined(args, DESKTOP_ACTION_KEYS) };
       // Default on: the model sees the outcome in the same call instead of
       // spending another turn on desktop_screenshot.
       body.return_screenshot = args.return_screenshot !== false;
@@ -1289,15 +1298,15 @@ export function createOperator({
       return withDev(withDevice(noteMissingShot(body, row), deviceId), trace);
     }
 
-    if (name === "desktop_batch") {
+    // desktop_batch and desktop_macro run: send actions as one batch.
+    const runBatch = async (actions, extra = {}) => {
       const { id: deviceId } = await targetDevice(args, trace, hooks.signal);
-      const body = { device_id: deviceId, actions: args.actions };
-      for (const k of ["motion", "frame_id", "settle_ms", "max_width", "max_height"]) {
-        if (args[k] != null) body[k] = args[k];
-      }
+      const body = { device_id: deviceId, actions, ...pickDefined(args, DESKTOP_BATCH_KEYS) };
       const row = await desktopCall(trace, "/v1/desktop_batch", body, callRpc, hooks.signal);
-      return withDev(withDevice(row, deviceId), trace);
-    }
+      return withDev(withDevice({ ...row, ...extra }, deviceId), trace);
+    };
+
+    if (name === "desktop_batch") return runBatch(args.actions);
 
     if (name === "desktop_macro") {
       const op = String(args.op || "").trim().toLowerCase();
@@ -1319,13 +1328,7 @@ export function createOperator({
         if (!macroName) throw new Error("name required");
         const actions = desktopMacros.get(macroName);
         if (!actions) throw new Error(`no macro named ${macroName} (macros live only in this session; save it again)`);
-        const { id: deviceId } = await targetDevice(args, trace, hooks.signal);
-        const body = { device_id: deviceId, actions: actions.map((a) => ({ ...a })) };
-        for (const k of ["motion", "frame_id", "settle_ms", "max_width", "max_height"]) {
-          if (args[k] != null) body[k] = args[k];
-        }
-        const row = await desktopCall(trace, "/v1/desktop_batch", body, callRpc, hooks.signal);
-        return withDev(withDevice({ ...row, macro: macroName }, deviceId), trace);
+        return runBatch(actions.map((a) => ({ ...a })), { macro: macroName });
       }
       throw new Error("op must be save, run, list, or delete");
     }

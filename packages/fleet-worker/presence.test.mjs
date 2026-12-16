@@ -15,6 +15,7 @@ import {
   archFromBody,
   checksumsURL,
   clampHeartbeatWaitMs,
+  desktopCapGap,
   desktopPlan,
   desktopWaitBudgetMs,
   hasDesktopBatch,
@@ -164,8 +165,7 @@ test("caps split from SQL text and stay arrays on the public row", () => {
 test("worker desktop HTTP 409s missing cap before DeviceDO send", () => {
   const src = readFileSync(join(here, "src/index.ts"), "utf8");
   assert.deepEqual(DESKTOP_PATHS, ["/v1/desktop_screenshot", "/v1/desktop_action", "/v1/desktop_batch"]);
-  assert.match(src, /unsupportedCapBody/);
-  assert.match(src, /hasComputerUse/);
+  assert.match(src, /desktopCapGap/);
   const shot = src.indexOf("DESKTOP_PATHS.includes(url.pathname)");
   const device = src.indexOf('url.pathname === "/desktop"');
   assert.notEqual(shot, -1);
@@ -178,7 +178,7 @@ test("worker desktop HTTP 409s missing cap before DeviceDO send", () => {
   assert.match(desktopDo, /NOT_READY/);
   assert.match(desktopDo, /Array\.isArray\(att\.caps\)/);
   const notReady = desktopDo.indexOf("NOT_READY");
-  const unsup = desktopDo.indexOf("unsupportedCapBody");
+  const unsup = desktopDo.indexOf("desktopCapGap");
   assert.ok(notReady !== -1 && unsup !== -1 && notReady < unsup);
 });
 
@@ -242,4 +242,11 @@ test("desktopPlan forwards only the agent's fields, per request kind", () => {
   assert.equal(batch.type, "desktop_batch");
   assert.deepEqual(batch.body.actions, [{ action: "key" }]);
   assert.equal("secret" in batch.body, false);
+});
+
+test("desktopCapGap: computer_use first, then desktop_batch for batches", () => {
+  assert.equal(desktopCapGap({ caps: ["shell"] }, "desktop_action").missing, "computer_use");
+  assert.equal(desktopCapGap({ caps: ["computer_use"] }, "desktop_action"), null);
+  assert.equal(desktopCapGap({ caps: ["computer_use"] }, "desktop_batch").missing, "desktop_batch");
+  assert.equal(desktopCapGap({ caps: ["computer_use", "desktop_batch"] }, "desktop_batch"), null);
 });

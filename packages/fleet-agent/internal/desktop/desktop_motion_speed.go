@@ -46,8 +46,9 @@ func defaultMotion() string {
 	return MotionFast
 }
 
-// WithMotion runs fn with the given motion mode ("" = agent default).
-func WithMotion(mode string, fn func() error) error {
+// WithMotion runs fn with the given motion mode ("" = agent default) and
+// returns its result. Calls are serialized: desktop input is one cursor.
+func WithMotion[T any](mode string, fn func() T) T {
 	motionMu.Lock()
 	defer motionMu.Unlock()
 	if m := NormalizeMotion(mode); m != "" {

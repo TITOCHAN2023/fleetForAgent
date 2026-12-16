@@ -20,13 +20,11 @@ import {
   agentVerFromBody,
   clampHeartbeatWaitMs,
   computerPublic,
+  desktopCapGap,
   desktopPlan,
   desktopWaitBudgetMs,
-  hasComputerUse,
-  hasDesktopBatch,
   normalizeCaps,
   normalizePermit,
-  unsupportedCapBody,
 } from "../fleet-worker/src/presence.mjs";
 import { createSessionBook, fingerprintFromHeaders } from "../fleet-worker/src/session.mjs";
 import { officialPlugin, operationCorr } from "../fleet-tool/operator.mjs";
@@ -506,17 +504,12 @@ export function createHub({
         write(res, 409, { error: "offline" });
         return;
       }
-      if (!hasComputerUse(row)) {
-        write(res, 409, unsupportedCapBody(row));
-        return;
-      }
-      if (url.pathname.endsWith("desktop_batch") && !hasDesktopBatch(row)) {
-        // Older agents silently drop the unknown envelope; fail fast instead
-        // of making the caller wait out the whole batch budget.
-        write(res, 409, unsupportedCapBody(row, "desktop_batch"));
-        return;
-      }
       const plan = desktopPlan(url.pathname, body);
+      const gap = desktopCapGap(row, plan.type);
+      if (gap) {
+        write(res, 409, gap);
+        return;
+      }
       const corr = randomUUID();
       const pending = waitDesktop(corr, desktopWaitBudgetMs(plan.type, plan.body, desktopWaitMs));
       live.send(JSON.stringify(envelope(plan.type, plan.body, corr)));

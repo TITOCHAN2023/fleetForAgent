@@ -60,20 +60,17 @@ import {
   unwrapAuth,
 } from "./token";
 import {
-  DESKTOP_BATCH_CAP,
   DESKTOP_PATHS,
   DESKTOP_TIMEOUT_BODY,
   agentVerFromBody,
   clampHeartbeatWaitMs,
   computerPublic,
+  desktopCapGap,
   desktopPlan,
   desktopWaitBudgetMs,
-  hasComputerUse,
-  hasDesktopBatch,
   joinCaps,
   normalizeCaps,
   normalizePermit,
-  unsupportedCapBody,
 } from "../../../packages/fleet-worker/src/presence.mjs";
 
 const HUB_WAIT_MAX_MS = 30_000;
@@ -353,11 +350,9 @@ export async function handleHubHttp(request: Request): Promise<Response> {
     const catalog = (await listComputers(userId)).find((c) => c.id === deviceId);
     if (!catalog) return json({ error: "not found" }, 404);
     if (!isOnline(deviceId)) return json({ error: "offline" }, 409);
-    if (!hasComputerUse(catalog)) return json(unsupportedCapBody(catalog), 409);
     const plan = desktopPlan(path, body);
-    if (plan.type === "desktop_batch" && !hasDesktopBatch(catalog)) {
-      return json(unsupportedCapBody(catalog, DESKTOP_BATCH_CAP), 409);
-    }
+    const gap = desktopCapGap(catalog, plan.type);
+    if (gap) return json(gap, 409);
     const corr = randomUUID();
     const pending = waitDesktop(corr, desktopWaitBudgetMs(plan.type, plan.body));
     const ok = sendToDevice(userId, deviceId, envelope(plan.type, plan.body, corr));

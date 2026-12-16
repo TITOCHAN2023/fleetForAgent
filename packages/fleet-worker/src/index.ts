@@ -39,21 +39,19 @@ import {
 } from "./device-catalog.mjs";
 import { handleOpsRoute, isOpsAdmin } from "./ops.mjs";
 import {
-  DESKTOP_BATCH_CAP,
   DESKTOP_PATHS,
   DESKTOP_TIMEOUT_BODY,
+  DESKTOP_TYPES,
   advertisedUpdate,
   agentVerFromBody,
   archFromBody,
   clampHeartbeatWaitMs,
   computerPublic,
+  desktopCapGap,
   desktopPlan,
   desktopWaitBudgetMs,
-  hasComputerUse,
-  hasDesktopBatch,
   normalizeCaps,
   normalizePermit,
-  unsupportedCapBody,
 } from "./presence.mjs";
 import {
   ANON_FINGERPRINT,
@@ -974,13 +972,15 @@ async function handleAuthorizedOperatorRequest(
     if (!reference) return json({ error: "device_id required" }, 400);
     const device = await resolveOwnedDevice(fleet, actor, reference);
     if (!device) return json({ error: "not found" }, 404);
-    if (!hasComputerUse(device)) return json(unsupportedCapBody(device), 409);
+    const plan = desktopPlan(url.pathname, body);
+    const gap = desktopCapGap(device, plan.type);
+    if (gap) return json(gap, 409);
     const stub = env.DEVICE.get(env.DEVICE.idFromName(device.id));
     return stub.fetch(
       new Request("https://device/desktop", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(desktopPlan(url.pathname, body)),
+        body: JSON.stringify(plan),
       }),
     );
   }
@@ -3012,20 +3012,11 @@ export class DeviceDO implements DurableObject {
       if (!Array.isArray(att.caps)) {
         return json({ error: "not ready", code: "NOT_READY" }, 409);
       }
-      const agentRow = { caps: att.caps, agentVer: att.agentVer ?? "", os: att.os ?? "" };
-      if (!hasComputerUse(agentRow)) {
-        return json(unsupportedCapBody(agentRow), 409);
-      }
       const plan = (await request.json()) as { type?: string; body?: Record<string, unknown> };
-      const type =
-        plan.type === "desktop_action" || plan.type === "desktop_batch"
-          ? plan.type
-          : "desktop_screenshot";
-      if (type === "desktop_batch" && !hasDesktopBatch(agentRow)) {
-        // Older agents silently drop the unknown envelope; fail fast instead
-        // of making the caller wait out the whole batch budget.
-        return json(unsupportedCapBody(agentRow, DESKTOP_BATCH_CAP), 409);
-      }
+      const type = (DESKTOP_TYPES as readonly string[]).includes(plan.type ?? "") ? plan.type! : "desktop_screenshot";
+      // Checked again here: the live socket's caps may be newer than the catalog's.
+      const gap = desktopCapGap({ caps: att.caps, agentVer: att.agentVer ?? "", os: att.os ?? "" }, type);
+      if (gap) return json(gap, 409);
       const corr = crypto.randomUUID();
       const pending = this.waitDesktop(corr, desktopWaitBudgetMs(type, plan.body));
       ws.send(JSON.stringify(envelope(type, plan.body ?? {}, corr)));

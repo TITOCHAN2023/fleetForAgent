@@ -3,6 +3,7 @@ package desktop
 import (
 	"fmt"
 	"image"
+	"os"
 	"strings"
 	"time"
 )
@@ -38,6 +39,11 @@ type desktopError struct {
 
 func (e desktopError) Error() string { return e.msg }
 
+// OK is the result of a step that succeeded.
+func OK() map[string]any {
+	return map[string]any{"ok": true, "status": "ok", "code": "", "error": ""}
+}
+
 func Fail(code, msg string) map[string]any {
 	return map[string]any{
 		"ok": false, "status": "error", "code": code, "error": msg,
@@ -63,6 +69,18 @@ func AsInt(v any) int {
 		return 0
 	}
 	return n
+}
+
+// envFlag reads a boolean env var: 1/true/yes/on or 0/false/no/off; anything
+// else (including unset) is def.
+func envFlag(name string, def bool) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	}
+	return def
 }
 
 func AsBool(v any) bool {

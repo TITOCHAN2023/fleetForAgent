@@ -423,8 +423,7 @@ func (f *nilCapture) Capture() (*image.RGBA, desktop.DisplayInfo, error) {
 }
 
 func TestWatchScreenNilCaptureIsAnError(t *testing.T) {
-	a := &Agent{enabled: true, permit: PermitAllow}
-	if _, err := a.watchScreen(&nilCapture{}, "settle", 100*time.Millisecond, nil); err == nil {
+	if _, err := watchScreen(&nilCapture{}, "settle", 100*time.Millisecond, nil); err == nil {
 		t.Fatal("nil capture should be an error, not a panic or success")
 	}
 }

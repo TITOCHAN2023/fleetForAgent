@@ -11,11 +11,13 @@ import "time"
 // takeover quiet period starts, exactly as with any other takeover. This gives
 // a human at the machine a guaranteed, framed chance to stop a risky click.
 
+// ConfirmDefaultMs/ConfirmMaxMs are mirrored in fleet-worker/src/presence.mjs
+// (desktopWaitBudgetMs): change both together.
 const (
-	confirmPoll       = takeoverPollEvery
-	ConfirmDefaultMs  = 1500
-	ConfirmMaxMs      = 15000
-	confirmLandGrace  = 60 * time.Millisecond
+	confirmPoll      = takeoverPollEvery
+	ConfirmDefaultMs = 1500
+	ConfirmMaxMs     = 15000
+	confirmLandGrace = 60 * time.Millisecond
 )
 
 // ClampConfirmMs keeps the countdown within a sane range.

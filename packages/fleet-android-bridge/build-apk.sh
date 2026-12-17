@@ -72,15 +72,39 @@ fi
 [ -n "$KOTLINC" ] && [ -x "$KOTLINC" ] || die "kotlinc not found (set KOTLINC or install Kotlin compiler)"
 
 command -v keytool >/dev/null 2>&1 || die "keytool not found"
-command -v zip >/dev/null 2>&1 || die "zip not found"
+command -v javac >/dev/null 2>&1 || die "javac not found (install a JDK)"
+
+# zip_add ARCHIVE DIR FILES...: add FILES (relative to DIR) to ARCHIVE.
+# Uses zip, or Python's zipfile where zip is not installed.
+zip_add() {
+  archive="$1"
+  dir="$2"
+  shift 2
+  if command -v zip >/dev/null 2>&1; then
+    (cd "$dir" && zip -q "$archive" "$@")
+  else
+    command -v python3 >/dev/null 2>&1 || die "zip or python3 required"
+    python3 -I -c 'import sys, zipfile
+a, d, files = sys.argv[1], sys.argv[2], sys.argv[3:]
+with zipfile.ZipFile(a, "a", zipfile.ZIP_DEFLATED) as z:
+    for f in files:
+        z.write(d + "/" + f, f)' "$archive" "$dir" "$@"
+  fi
+}
 
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 mkdir -p "$WORK_DIR/dex" "$(dirname "$OUT_APK")"
 
+echo "[0/5] Building the built-in agent (libfleet.so)..."
+sh "$SCRIPT_DIR/build-agent-lib.sh"
+
 echo "[1/5] Compiling resources with aapt2..."
-sed 's|<manifest xmlns:android=|<manifest package="cc.ginfo.fleet.bridge" xmlns:android=|' \
+# extractNativeLibs: the agent is exec'd from nativeLibraryDir, so it must be
+# a file on disk (Gradle builds set this with packaging.jniLibs).
+sed -e 's|<manifest xmlns:android=|<manifest package="cc.ginfo.fleet.bridge" xmlns:android=|' \
+  -e 's|<application|<application android:extractNativeLibs="true"|' \
   "$APP_DIR/AndroidManifest.xml" > "$WORK_DIR/AndroidManifest.xml"
 "$BUILD_TOOLS/aapt2" compile --dir "$APP_DIR/res" -o "$WORK_DIR/res.zip"
 "$BUILD_TOOLS/aapt2" link \
@@ -91,7 +115,14 @@ sed 's|<manifest xmlns:android=|<manifest package="cc.ginfo.fleet.bridge" xmlns:
   --version-code "$VERSION_CODE" \
   --version-name "$VERSION_NAME" \
   -o "$WORK_DIR/base.apk" \
+  --java "$WORK_DIR/gen" \
   "$WORK_DIR/res.zip"
+
+# R (resource ids) is Java: compile it for kotlinc's classpath and for d8.
+mkdir -p "$WORK_DIR/rclasses"
+javac -nowarn -source 17 -target 17 -cp "$ANDROID_JAR" -d "$WORK_DIR/rclasses" \
+  $(find "$WORK_DIR/gen" -name '*.java')
+R_CLASSES=($(find "$WORK_DIR/rclasses" -name '*.class'))
 
 KOTLIN_LIB_DIR="$(cd "$(dirname "$KOTLINC")/../lib" 2>/dev/null && pwd || true)"
 KOTLIN_STDLIB=""
@@ -100,23 +131,29 @@ if [ -n "$KOTLIN_LIB_DIR" ] && [ -f "$KOTLIN_LIB_DIR/kotlin-stdlib.jar" ]; then
 fi
 
 echo "[2/5] Compiling Kotlin sources..."
+# No Firebase jars here: swap the FCM service for its no-op stand-in.
+KT_SOURCES=()
+for f in "$APP_DIR"/java/cc/ginfo/fleet/bridge/*.kt; do
+  [ "$(basename "$f")" = FleetMessagingService.kt ] || KT_SOURCES+=("$f")
+done
+KT_SOURCES+=("$SCRIPT_DIR/app/src/nofcm/java/cc/ginfo/fleet/bridge/FleetMessagingService.kt")
 if [ -n "$KOTLIN_STDLIB" ]; then
   "$KOTLINC" \
     -no-reflect \
-    -cp "$ANDROID_JAR" \
+    -cp "$ANDROID_JAR:$WORK_DIR/rclasses" \
     -jvm-target 17 \
     -d "$WORK_DIR/app.jar" \
-    "$APP_DIR"/java/cc/ginfo/fleet/bridge/*.kt
-  D8_INPUTS=("$WORK_DIR/app.jar" "$KOTLIN_STDLIB")
+    "${KT_SOURCES[@]}"
+  D8_INPUTS=("$WORK_DIR/app.jar" "$KOTLIN_STDLIB" "${R_CLASSES[@]}")
 else
   "$KOTLINC" \
     -no-reflect \
-    -cp "$ANDROID_JAR" \
+    -cp "$ANDROID_JAR:$WORK_DIR/rclasses" \
     -jvm-target 17 \
     -include-runtime \
     -d "$WORK_DIR/app.jar" \
-    "$APP_DIR"/java/cc/ginfo/fleet/bridge/*.kt
-  D8_INPUTS=("$WORK_DIR/app.jar")
+    "${KT_SOURCES[@]}"
+  D8_INPUTS=("$WORK_DIR/app.jar" "${R_CLASSES[@]}")
 fi
 
 echo "[3/5] Converting bytecode to DEX with d8..."
@@ -128,7 +165,12 @@ echo "[3/5] Converting bytecode to DEX with d8..."
   "${D8_INPUTS[@]}"
 
 echo "[4/5] Packaging and aligning APK..."
-(cd "$WORK_DIR/dex" && zip -q -0 "$WORK_DIR/base.apk" classes*.dex)
+zip_add "$WORK_DIR/base.apk" "$WORK_DIR/dex" $(cd "$WORK_DIR/dex" && ls classes*.dex)
+if [ -d "$APP_DIR/jniLibs" ]; then
+  mkdir -p "$WORK_DIR/native/lib"
+  cp -R "$APP_DIR/jniLibs/." "$WORK_DIR/native/lib/"
+  zip_add "$WORK_DIR/base.apk" "$WORK_DIR/native" $(cd "$WORK_DIR/native" && find lib -type f)
+fi
 "$BUILD_TOOLS/zipalign" -f -p 4 "$WORK_DIR/base.apk" "$WORK_DIR/aligned.apk"
 
 echo "[5/5] Signing APK..."

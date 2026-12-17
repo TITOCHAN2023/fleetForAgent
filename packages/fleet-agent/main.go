@@ -379,6 +379,13 @@ func (a *Agent) applyEnv(hadCfg bool) {
 	case "0", "false", "no", "off":
 		a.autoUpdate = false
 	}
+	if embeddedMode() {
+		a.autoUpdate = false
+	}
+	switch p := Permit(strings.ToLower(strings.TrimSpace(os.Getenv("FLEET_PERMIT")))); p {
+	case PermitOff, PermitAsk, PermitAllow:
+		a.permit = p
+	}
 }
 
 func normalizeHub(raw string) (wss string, err error) {

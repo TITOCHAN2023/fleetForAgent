@@ -178,6 +178,12 @@ func (a *Agent) autoUpdateLoop(ctx context.Context) {
 }
 
 func (a *Agent) setAutoUpdate(on bool) {
+	if on && embeddedMode() {
+		a.mu.Lock()
+		a.log("warn", "auto-update: "+embeddedUpdateMsg)
+		a.mu.Unlock()
+		return
+	}
 	a.mu.Lock()
 	a.autoUpdate = on
 	a.save()

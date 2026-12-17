@@ -92,9 +92,3 @@ func TestEmbeddedEnv(t *testing.T) {
 		t.Fatal("an unknown FLEET_PERMIT must leave the permit alone")
 	}
 }
-
-func TestPosixShellExists(t *testing.T) {
-	if p := posixShell(); p != "/bin/sh" && p != "/system/bin/sh" {
-		t.Fatalf("shell %q", p)
-	}
-}

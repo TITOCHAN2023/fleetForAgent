@@ -496,3 +496,71 @@ func TestDesktopBatchRejectsBadStepBeforeRunning(t *testing.T) {
 		}
 	}
 }
+
+// phoneDesk is a backend with the Android extras: idle waits and the UI tree.
+type phoneDesk struct {
+	fakeDesk
+	idleCalls int
+	tapped    []desktop.ElementQuery
+	opened    []string
+}
+
+func (f *phoneDesk) WaitIdle(quiet, limit time.Duration) (bool, error) {
+	f.idleCalls++
+	return true, nil
+}
+func (f *phoneDesk) UIElements(limit int) (map[string]any, error) {
+	return map[string]any{"package": "com.example", "nodes": []any{
+		map[string]any{"text": "Send", "cx": 320, "cy": 180, "click": true},
+	}}, nil
+}
+func (f *phoneDesk) TapElement(q desktop.ElementQuery) error {
+	f.tapped = append(f.tapped, q)
+	return nil
+}
+func (f *phoneDesk) OpenApp(pkg string) error { f.opened = append(f.opened, pkg); return nil }
+
+func TestPhoneSettleUsesIdleNotScreenshotPolling(t *testing.T) {
+	f := &phoneDesk{}
+	a := &Agent{enabled: true, permit: PermitAllow, backend: f}
+	a.desktopScreenshotBody("f0", map[string]any{})
+	before := f.shots
+	res := a.desktopActionBody(map[string]any{"action": "left_click", "x": 5, "y": 5, "return_screenshot": true})
+	if ok, _ := res["ok"].(bool); !ok {
+		t.Fatalf("click failed: %v", res)
+	}
+	if f.idleCalls != 1 || f.shots-before != 1 {
+		t.Fatalf("idle calls=%d captures=%d, want one idle wait and one capture", f.idleCalls, f.shots-before)
+	}
+}
+
+func TestPhoneUIAndElementActions(t *testing.T) {
+	f := &phoneDesk{}
+	a := &Agent{enabled: true, permit: PermitAllow, backend: f}
+	a.desktopScreenshotBody("f0", map[string]any{})
+	ui := a.desktopActionBody(map[string]any{"action": "ui"})
+	el := ui["elements"].([]any)[0].(map[string]any)
+	if el["x"] == nil || ui["frame_id"] == nil {
+		t.Fatalf("ui should give frame coordinates: %v", ui)
+	}
+	res := a.desktopBatchBody(map[string]any{"settle_ms": 0, "actions": []any{
+		map[string]any{"action": "open_app", "package": "com.example"},
+		map[string]any{"action": "tap_element", "text": "Send"},
+		map[string]any{"action": "tap_element", "ref": " u4.2 "},
+	}}, nil)
+	if ok, _ := res["ok"].(bool); !ok {
+		t.Fatalf("batch failed: %v", res)
+	}
+	if len(f.opened) != 1 || len(f.tapped) != 2 || f.tapped[0].Text != "Send" || f.tapped[1].Ref != "u4.2" {
+		t.Fatalf("opened=%v tapped=%v", f.opened, f.tapped)
+	}
+	bad := a.desktopBatchBody(map[string]any{"actions": []any{map[string]any{"action": "tap_element"}}}, nil)
+	if bad["code"] != "bad_request" {
+		t.Fatalf("tap_element without a query should be rejected: %v", bad)
+	}
+	desk := &Agent{enabled: true, permit: PermitAllow, backend: &fakeDesk{}}
+	desk.desktopScreenshotBody("f0", map[string]any{})
+	if r := desk.desktopActionBody(map[string]any{"action": "open_app", "package": "x"}); r["code"] != "unsupported_action" {
+		t.Fatalf("open_app on a desktop should be unsupported: %v", r)
+	}
+}

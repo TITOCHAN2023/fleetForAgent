@@ -294,6 +294,15 @@ func MapViewportToNative(fr DesktopFrame, x, y int) (int, int, error) {
 	return nx, ny, nil
 }
 
+// MapNativeToViewport is the inverse of MapViewportToNative. ok=false when
+// the point is outside the frame.
+func MapNativeToViewport(fr DesktopFrame, nx, ny int) (int, int, bool) {
+	if fr.DisplayW < 1 || fr.DisplayH < 1 || nx < 0 || ny < 0 || nx >= fr.DisplayW || ny >= fr.DisplayH {
+		return 0, 0, false
+	}
+	return mapAxis(nx, fr.DisplayW, fr.ViewportW), mapAxis(ny, fr.DisplayH, fr.ViewportH), true
+}
+
 func mapAxis(v, view, native int) int {
 	if view <= 1 {
 		if native <= 1 {

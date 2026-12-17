@@ -2,6 +2,9 @@ package cc.ginfo.fleet.bridge
 
 import android.content.Context
 import android.os.BatteryManager
+import android.os.Build
+import android.view.WindowManager
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -12,6 +15,9 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+
+/** What this bridge build can do; the agent reads it from /v1/health. */
+private val FEATURES = listOf("scaled_capture", "idle", "confirm", "elements", "element_refs")
 
 class BridgeHttpServer(
     private val ctx: Context,
@@ -126,6 +132,12 @@ class BridgeHttpServer(
                 .put("foreground_package", FleetAccessibilityService.currentPackage().orEmpty())
                 .put("width", dm.widthPixels)
                 .put("height", dm.heightPixels)
+                // Real screen size (screenshots are this size; displayMetrics
+                // may exclude system bars).
+                .put("screen_w", screenBounds().width())
+                .put("screen_h", screenBounds().height())
+                .put("sdk", Build.VERSION.SDK_INT)
+                .put("features", JSONArray(FEATURES))
                 .put("battery_pct", battery)
             writeJson(out, 200, resp)
             return
@@ -157,9 +169,46 @@ class BridgeHttpServer(
             result.fold(
                 onSuccess = { (mime, bytes) -> writeBytes(out, 200, mime, bytes) },
                 onFailure = { err ->
-                    val status = if (err.message?.contains("FLAG_SECURE") == true) 403 else 500
-                    writeJson(out, status, JSONObject().put("code", "capture_failed").put("error", err.message ?: "capture failed"))
+                    val msg = err.message ?: "capture failed"
+                    val (status, code) = when {
+                        msg.contains("FLAG_SECURE") -> 403 to "capture_failed"
+                        msg.contains("rate-limited") -> 429 to "rate_limited"
+                        else -> 500 to "capture_failed"
+                    }
+                    writeJson(out, status, JSONObject().put("code", code).put("error", msg))
                 },
+            )
+            return
+        }
+
+        if (method == "GET" && path == "/v1/idle") {
+            val svc = FleetAccessibilityService.instance() ?: run {
+                writeJson(out, 503, JSONObject().put("code", "accessibility_off").put("error", "enable Fleet Bridge in Accessibility Settings"))
+                return
+            }
+            val quiet = query["quiet_ms"]?.toLongOrNull()?.coerceIn(50L, 5_000L) ?: 300L
+            val timeout = query["timeout_ms"]?.toLongOrNull()?.coerceIn(0L, 15_000L) ?: 2_000L
+            writeJson(out, 200, svc.waitIdle(quiet, timeout))
+            return
+        }
+
+        if (method == "POST" && path == "/v1/confirm") {
+            FleetGuard.checkScreenAccess(ctx)?.let {
+                writeJson(out, it.status, JSONObject().put("code", it.code).put("error", it.message))
+                return
+            }
+            val svc = FleetAccessibilityService.instance() ?: run {
+                writeJson(out, 503, JSONObject().put("code", "accessibility_off").put("error", "enable Fleet Bridge in Accessibility Settings"))
+                return
+            }
+            val body = parseJson(bodyBytes) ?: run {
+                writeJson(out, 400, JSONObject().put("code", "bad_json").put("error", "invalid JSON body"))
+                return
+            }
+            writeJson(
+                out,
+                200,
+                svc.confirmTap(body.optDouble("x").toFloat(), body.optDouble("y").toFloat(), body.optLong("duration_ms", 1500L)),
             )
             return
         }
@@ -192,6 +241,23 @@ class BridgeHttpServer(
                 return
             }
             val type = body.optString("type").trim().lowercase()
+            if (type == "tap_element") {
+                val ref = body.optString("ref").trim()
+                val res = if (ref.isNotEmpty()) {
+                    svc.tapRef(ref)
+                } else {
+                    svc.tapElement(body.optString("text"), body.optString("desc"), body.optString("id"), body.optInt("index", 0))
+                }
+                val status = when (res.optString("code")) {
+                    "" -> 200
+                    "bad_request" -> 400
+                    "element_not_found" -> 404
+                    "ambiguous_element", "stale_target" -> 409
+                    else -> 422
+                }
+                writeJson(out, status, res)
+                return
+            }
             val ok = when (type) {
                 "tap", "click" -> svc.tap(
                     body.optDouble("x").toFloat(),
@@ -302,6 +368,11 @@ class BridgeHttpServer(
         writeJson(out, 404, JSONObject().put("code", "not_found").put("error", "unknown endpoint: $path"))
     }
 
+    private fun screenBounds(): android.graphics.Rect {
+        val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        return wm.maximumWindowMetrics.bounds
+    }
+
     private fun parseJson(bytes: ByteArray): JSONObject? {
         if (bytes.isEmpty()) return JSONObject()
         return try {
@@ -367,7 +438,9 @@ class BridgeHttpServer(
             403 -> "Forbidden"
             404 -> "Not Found"
             405 -> "Method Not Allowed"
+            409 -> "Conflict"
             413 -> "Payload Too Large"
+            429 -> "Too Many Requests"
             422 -> "Unprocessable Entity"
             503 -> "Service Unavailable"
             else -> "Internal Server Error"

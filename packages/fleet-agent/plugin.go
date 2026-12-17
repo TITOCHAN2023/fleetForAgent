@@ -820,13 +820,13 @@ func installPluginFromHub(ctx context.Context, m pluginManifest, hubInput, hubTo
 	if authorization != "" {
 		req.Header.Set("Authorization", authorization)
 	}
-	client := &http.Client{Timeout: 3 * time.Minute}
+	var checkRedirect func(*http.Request, []*http.Request) error
 	if strings.TrimSpace(artifact.MirrorURL) != "" {
-		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		checkRedirect = func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		}
 	}
-	res, err := client.Do(req)
+	res, err := doHTTPWithHubRoutes(ctx, req, 3*time.Minute, checkRedirect)
 	if err != nil {
 		return installedPlugin{}, err
 	}

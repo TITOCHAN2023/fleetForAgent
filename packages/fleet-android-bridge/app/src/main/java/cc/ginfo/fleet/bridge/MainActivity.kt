@@ -35,6 +35,9 @@ class MainActivity : Activity() {
 
         BridgeConfig.getOrCreateToken(this)
         FleetKeepAliveService.ensureRunning(this)
+        FleetMessagingService.requestTokenAsync(this) {
+            runOnUiThread { refreshStatus() }
+        }
 
         val pad = (16 * resources.displayMetrics.density).toInt()
         val root = LinearLayout(this).apply {
@@ -138,11 +141,13 @@ class MainActivity : Activity() {
         val accOn = FleetAccessibilityService.instance() != null
         val notifOn = FleetNotificationService.instance() != null
         val srvOn = FleetKeepAliveService.runningFlag
+        val fcmReady = BridgeConfig.getPushToken(this).isNotEmpty()
         statusView.text = buildString {
             append("Fleet Bridge (127.0.0.1:${BridgeConfig.DEFAULT_PORT})\n")
             append("• HTTP Server: ${if (srvOn) "RUNNING" else "STOPPED"}\n")
             append("• Accessibility: ${if (accOn) "CONNECTED" else "OFF (enable below)"}\n")
             append("• Notifications: ${if (notifOn) "CONNECTED" else "OFF (optional)"}\n")
+            append("• Wake Push (FCM): ${if (fcmReady) "READY (Wake-on-Push)" else "INITIALIZING..."}\n")
             append("• Guard: ${if (paused) "PAUSED (blocked)" else "ACTIVE"}\n")
         }
         pauseButton.text = if (paused) "Resume Remote Control" else "Pause Remote Control (Emergency OFF)"

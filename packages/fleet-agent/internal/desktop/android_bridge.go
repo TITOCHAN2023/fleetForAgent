@@ -79,8 +79,8 @@ func newAndroidBridge() *androidBridgeBackend {
 		baseURL: strings.TrimRight(rawURL, "/"),
 		token:   token,
 		// Per-request deadlines come from contexts (a confirm countdown can
-		// outlast bridgeHTTPTimeout).
-		client: &http.Client{},
+		// outlast bridgeHTTPTimeout). The bridge is on loopback: never proxy it.
+		client: &http.Client{Transport: &http.Transport{Proxy: nil}},
 		scale:  1,
 	}
 }

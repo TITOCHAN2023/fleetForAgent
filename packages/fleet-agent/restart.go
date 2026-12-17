@@ -244,7 +244,7 @@ func endHandoff() {
 }
 
 func (a *Agent) wantsReconnectLocked() bool {
-	return a.enabled && !a.authRevoked && !a.restarting && strings.TrimSpace(a.hubInput) != "" && a.ws == nil && a.conn != "connecting" && a.conn != "auth_failed"
+	return a.enabled && !a.sleeping && !a.authRevoked && !a.restarting && strings.TrimSpace(a.hubInput) != "" && a.ws == nil && a.conn != "connecting" && a.conn != "auth_failed" && a.conn != "sleeping"
 }
 
 func (a *Agent) beginRestartLocked() {

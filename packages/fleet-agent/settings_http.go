@@ -22,6 +22,7 @@ var settingsMutationPaths = map[string]struct{}{
 	"/api/enabled":                 {},
 	"/api/permit":                  {},
 	"/api/connect":                 {},
+	"/api/wake":                    {},
 	"/api/approve":                 {},
 	"/api/deny":                    {},
 	"/api/quit":                    {},

@@ -658,12 +658,12 @@ func watchScreen(be desktop.Backend, mode string, limit time.Duration, base *des
 		res.img, res.info, res.frames = img, info, res.frames+1
 		res.waited = time.Since(start)
 		if base != nil {
-			if d := desktop.Diff(*base, sig); d.Changed >= desktop.WatchChangedMin {
+			if d := desktop.Diff(*base, sig); d.Significant() {
 				res.changed, res.box = true, d.Box
 			}
 		}
 		if prev != nil {
-			res.stable = desktop.Diff(*prev, sig).Changed < desktop.WatchChangedMin
+			res.stable = !desktop.Diff(*prev, sig).Significant()
 		}
 		switch mode {
 		case "change":
@@ -706,7 +706,7 @@ func watchIdle(iw desktop.IdleWaiter, be desktop.Backend, limit time.Duration, b
 	}
 	res := watchResult{img: img, info: info, stable: idle, frames: 1, waited: time.Since(start)}
 	if base != nil {
-		if d := desktop.Diff(*base, sig); d.Changed >= desktop.WatchChangedMin {
+		if d := desktop.Diff(*base, sig); d.Significant() {
 			res.changed, res.box = true, d.Box
 		}
 	}

@@ -24,6 +24,10 @@ func TestChallengeTransportFailureRemainsReconnectable(t *testing.T) {
 	}{
 		{name: "connection refused", close: true},
 		{name: "unavailable HTML", status: 503, body: "temporarily unavailable"},
+		{name: "proxy auth required", status: 407, body: "<html>Proxy Authentication Required</html>"},
+		{name: "proxy forbidden HTML", status: 403, body: "<html>Blocked by corporate proxy</html>"},
+		{name: "proxy bad request HTML", status: 400, body: "<html>Bad Request</html>"},
+		{name: "request timeout", status: 408, body: "timeout"},
 		{name: "rate limited", status: 429, body: `{"error":"busy"}`},
 		{name: "truncated challenge", status: 200, body: `{`},
 		{name: "revoked key", status: 401, body: `{"error":"HIGH_SEC: revoked key"}`, permanent: true},

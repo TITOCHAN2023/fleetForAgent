@@ -39,7 +39,10 @@ func newAndroidBridgeBackend() Backend {
 	return &androidBridgeBackend{
 		baseURL: strings.TrimRight(rawURL, "/"),
 		token:   token,
-		client:  &http.Client{Timeout: bridgeHTTPTimeout},
+		client: &http.Client{
+			Timeout:   bridgeHTTPTimeout,
+			Transport: &http.Transport{Proxy: nil},
+		},
 	}
 }
 

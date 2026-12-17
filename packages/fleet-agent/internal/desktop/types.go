@@ -3,7 +3,9 @@ package desktop
 import (
 	"fmt"
 	"image"
+	"os"
 	"strings"
+	"time"
 )
 
 type DisplayInfo struct {
@@ -30,9 +32,17 @@ type desktopError struct {
 	code       string
 	msg        string
 	permission string
+	// retryAfterMs, when > 0, is how long the caller must wait before
+	// sending input again (interrupted_by_user).
+	retryAfterMs int64
 }
 
 func (e desktopError) Error() string { return e.msg }
+
+// OK is the result of a step that succeeded.
+func OK() map[string]any {
+	return map[string]any{"ok": true, "status": "ok", "code": "", "error": ""}
+}
 
 func Fail(code, msg string) map[string]any {
 	return map[string]any{
@@ -59,6 +69,35 @@ func AsInt(v any) int {
 		return 0
 	}
 	return n
+}
+
+// envFlag reads a boolean env var: 1/true/yes/on or 0/false/no/off; anything
+// else (including unset) is def.
+func envFlag(name string, def bool) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	}
+	return def
+}
+
+func AsBool(v any) bool {
+	switch t := v.(type) {
+	case bool:
+		return t
+	case string:
+		switch strings.ToLower(strings.TrimSpace(t)) {
+		case "1", "true", "yes", "on":
+			return true
+		}
+	case float64:
+		return t != 0
+	case int:
+		return t != 0
+	}
+	return false
 }
 
 func IntFrom(v any) (int, bool) {
@@ -116,10 +155,12 @@ func MapErr(err error) map[string]any {
 	code := "capture_failed"
 	msg := err.Error()
 	perm := ""
+	var retryAfter int64
 	if de, ok := err.(desktopError); ok {
 		code = de.code
 		msg = de.msg
 		perm = de.permission
+		retryAfter = de.retryAfterMs
 	} else {
 		s := err.Error()
 		switch {
@@ -134,6 +175,9 @@ func MapErr(err error) map[string]any {
 	out := Fail(code, msg)
 	if perm != "" {
 		out["permission"] = perm
+	}
+	if retryAfter > 0 {
+		out["retry_after_ms"] = retryAfter
 	}
 	return out
 }
@@ -155,8 +199,21 @@ func (osBackend) Drag(x, y, x2, y2 int) error {
 	return pointerDragAt(x, y, x2, y2)
 }
 func (osBackend) Scroll(x, y, dx, dy int) error { return nativeScroll(x, y, dx, dy) }
-func (osBackend) TypeText(text string) error    { return nativeTypeText(text) }
-func (osBackend) Key(spec string) error         { return nativeKey(spec) }
+func (osBackend) ConfirmClick(x, y int, window time.Duration) (bool, error) {
+	return pointerConfirmAt(x, y, window)
+}
+func (osBackend) TypeText(text string) error {
+	if err := takeoverGateNative(); err != nil {
+		return err
+	}
+	return nativeTypeText(text)
+}
+func (osBackend) Key(spec string) error {
+	if err := takeoverGateNative(); err != nil {
+		return err
+	}
+	return nativeKey(spec)
+}
 
 func NewOSBackend() Backend {
 	if b := newAndroidBridgeBackend(); b != nil {

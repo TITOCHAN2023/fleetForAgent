@@ -10,6 +10,7 @@ import (
 	_ "image/png"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -95,14 +96,15 @@ func linuxGrab() (image.Image, error) {
 	if dir == "" {
 		dir = os.TempDir()
 	}
-	f, err := os.CreateTemp(dir, "fleet-desk-*.png")
+	// A private 0700 directory: the tools create the file themselves (scrot
+	// >= 1.x never overwrites an existing path), and nobody else can plant a
+	// file or symlink at that name in a shared /tmp.
+	tmpDir, err := os.MkdirTemp(dir, "fleet-desk-*")
 	if err != nil {
-		return nil, desktopError{code: "capture_failed", msg: "fleet: temp file: " + err.Error()}
+		return nil, desktopError{code: "capture_failed", msg: "fleet: temp dir: " + err.Error()}
 	}
-	tmp := f.Name()
-	_ = f.Close()
-	defer os.Remove(tmp)
-	_ = os.Chmod(tmp, 0o600)
+	defer os.RemoveAll(tmpDir)
+	tmp := filepath.Join(tmpDir, "shot.png")
 	fileTry := [][]string{
 		{"scrot", "-z", tmp},
 		{"gnome-screenshot", "-f", tmp},
@@ -112,6 +114,7 @@ func linuxGrab() (image.Image, error) {
 			last = err
 			continue
 		}
+		_ = os.Remove(tmp) // a previous tool may have left a partial file
 		cmd := exec.Command(args[0], args[1:]...)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
@@ -177,6 +180,7 @@ func nativeScroll(x, y, dx, dy int) error {
 	return nil
 }
 
+// linuxTypeWait is mirrored in fleet-worker/src/presence.mjs (TYPE_MAX_MS).
 const linuxTypeWait = 6 * time.Second
 
 func nativeTypeText(text string) error {

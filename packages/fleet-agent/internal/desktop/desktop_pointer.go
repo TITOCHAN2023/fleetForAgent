@@ -73,6 +73,13 @@ func (s *pointerState) last(fallback vec2) vec2 {
 	return fallback
 }
 
+func (s *pointerState) forget() {
+	s.mu.Lock()
+	s.have = false
+	s.trail = nil
+	s.mu.Unlock()
+}
+
 func (s *pointerState) known() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -303,21 +310,36 @@ func playPointerOn(dev pointerDevice, overlay pointerOverlay, script pointerScri
 			_ = dev.Button(heldBtn, false)
 		}
 	}()
+	var expect vec2
+	moved := false
+	lastPoll := time.Now()
 	for _, ev := range script.Events {
 		if ev.Sleep > 0 && ev.Kind != pointerMove {
 			paint(ev)
-			time.Sleep(ev.Sleep)
+			time.Sleep(motionScale(ev.Sleep))
 		}
 		switch ev.Kind {
 		case pointerMove:
+			if moved && time.Since(lastPoll) >= takeoverPollEvery {
+				lastPoll = time.Now()
+				if err := takeoverCheck(dev, expect); err != nil {
+					return err
+				}
+			}
 			paint(ev)
 			if err := dev.MoveAbs(ev.X, ev.Y); err != nil {
 				return err
 			}
+			expect, moved = vec2{ev.X, ev.Y}, true
 			if ev.Sleep > 0 {
-				time.Sleep(ev.Sleep)
+				time.Sleep(motionScale(ev.Sleep))
 			}
 		case pointerDown:
+			if moved {
+				if err := takeoverCheck(dev, expect); err != nil {
+					return err
+				}
+			}
 			paint(ev)
 			if err := dev.Button(ev.Button, true); err != nil {
 				return err
@@ -337,7 +359,7 @@ func playPointerOn(dev pointerDevice, overlay pointerOverlay, script pointerScri
 		agentPointer.remember(vec2{last.X, last.Y}, script.Heading)
 		if overlay != nil && pointerRest > 0 {
 			paint(last)
-			time.Sleep(pointerRest)
+			time.Sleep(motionScale(pointerRest))
 		}
 	}
 	return nil

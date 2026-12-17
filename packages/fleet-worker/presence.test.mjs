@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
   DEFAULT_UPDATE_BASE,
+  DESKTOP_BATCH_WAIT_MAX_MS,
+  DESKTOP_PATHS,
   DESKTOP_WAIT_MS,
   HEARTBEAT_WAIT_DEFAULT_MS,
   HEARTBEAT_WAIT_MAX_MS,
@@ -13,6 +15,10 @@ import {
   archFromBody,
   checksumsURL,
   clampHeartbeatWaitMs,
+  desktopCapGap,
+  desktopPlan,
+  desktopWaitBudgetMs,
+  hasDesktopBatch,
   computerPublic,
   hasComputerUse,
   joinCaps,
@@ -158,11 +164,9 @@ test("caps split from SQL text and stay arrays on the public row", () => {
 
 test("worker desktop HTTP 409s missing cap before DeviceDO send", () => {
   const src = readFileSync(join(here, "src/index.ts"), "utf8");
-  assert.match(src, /\/v1\/desktop_screenshot/);
-  assert.match(src, /\/v1\/desktop_action/);
-  assert.match(src, /unsupportedCapBody/);
-  assert.match(src, /hasComputerUse/);
-  const shot = src.indexOf('url.pathname === "/v1/desktop_screenshot"');
+  assert.deepEqual(DESKTOP_PATHS, ["/v1/desktop_screenshot", "/v1/desktop_action", "/v1/desktop_batch"]);
+  assert.match(src, /desktopCapGap/);
+  const shot = src.indexOf("DESKTOP_PATHS.includes(url.pathname)");
   const device = src.indexOf('url.pathname === "/desktop"');
   assert.notEqual(shot, -1);
   assert.notEqual(device, -1);
@@ -174,7 +178,7 @@ test("worker desktop HTTP 409s missing cap before DeviceDO send", () => {
   assert.match(desktopDo, /NOT_READY/);
   assert.match(desktopDo, /Array\.isArray\(att\.caps\)/);
   const notReady = desktopDo.indexOf("NOT_READY");
-  const unsup = desktopDo.indexOf("unsupportedCapBody");
+  const unsup = desktopDo.indexOf("desktopCapGap");
   assert.ok(notReady !== -1 && unsup !== -1 && notReady < unsup);
 });
 
@@ -185,4 +189,64 @@ test("heartbeat wait is short so an offline or mute client cannot hang the hub",
   assert.equal(clampHeartbeatWaitMs(0), HEARTBEAT_WAIT_DEFAULT_MS);
   assert.equal(clampHeartbeatWaitMs(80), 80);
   assert.equal(clampHeartbeatWaitMs(60_000), HEARTBEAT_WAIT_MAX_MS);
+});
+
+test("desktop wait budget covers the agent's holds and settle watches", () => {
+  assert.equal(desktopWaitBudgetMs("desktop_screenshot", {}), DESKTOP_WAIT_MS);
+  // plain action without a screenshot: unchanged
+  assert.equal(desktopWaitBudgetMs("desktop_action", { action: "left_click" }), DESKTOP_WAIT_MS);
+  // post-action screenshot: default settle 1.5s, capped at 10s
+  assert.equal(desktopWaitBudgetMs("desktop_action", { action: "key", return_screenshot: true }), DESKTOP_WAIT_MS + 1_500);
+  assert.equal(desktopWaitBudgetMs("desktop_action", { action: "key", return_screenshot: true, settle_ms: 60_000 }), DESKTOP_WAIT_MS + 10_000);
+  // confirm countdown up to 15s, wait up to 5s
+  assert.equal(desktopWaitBudgetMs("desktop_action", { action: "confirm", duration_ms: 10_000 }), DESKTOP_WAIT_MS + 10_000);
+  assert.equal(desktopWaitBudgetMs("desktop_action", { action: "confirm", duration_ms: 99_000 }), DESKTOP_WAIT_MS + 15_000);
+  assert.equal(desktopWaitBudgetMs("desktop_action", { action: "wait", duration_ms: 99_000 }), DESKTOP_WAIT_MS + 5_000);
+  // batch: 3s per step + per-step watch + final settle
+  assert.equal(
+    desktopWaitBudgetMs("desktop_batch", { settle_ms: 0, actions: [{ action: "key", key: "Return", until: "change" }] }),
+    DESKTOP_WAIT_MS + 3_000 + 10_000,
+  );
+  assert.equal(
+    desktopWaitBudgetMs("desktop_batch", { actions: [{ action: "key", settle_ms: 500 }] }),
+    DESKTOP_WAIT_MS + 1_500 + 3_000 + 500,
+  );
+  const many = Array.from({ length: 40 }, () => ({ action: "key", until: "stable" }));
+  assert.equal(desktopWaitBudgetMs("desktop_batch", { actions: many }), DESKTOP_BATCH_WAIT_MAX_MS);
+  // typing can take up to 6s on Linux
+  assert.equal(desktopWaitBudgetMs("desktop_batch", { settle_ms: 0, actions: [{ action: "type", text: "hi" }] }), DESKTOP_WAIT_MS + 3_000 + 6_000);
+  // the hub can pass its own base
+  assert.equal(desktopWaitBudgetMs("desktop_screenshot", {}, 800), 800);
+});
+
+test("desktop_batch needs its own cap", () => {
+  assert.equal(hasDesktopBatch({ caps: ["computer_use", "desktop_batch"] }), true);
+  assert.equal(hasDesktopBatch({ caps: ["computer_use"] }), false);
+  assert.equal(unsupportedCapBody({}, "desktop_batch").missing, "desktop_batch");
+});
+
+test("desktopPlan forwards only the agent's fields, per request kind", () => {
+  const extra = { device_id: "d", secret: "x" };
+  assert.deepEqual(desktopPlan("/v1/desktop_screenshot", { ...extra, max_width: 800 }), {
+    type: "desktop_screenshot",
+    body: { max_width: 800, max_height: undefined },
+  });
+  // action:"screenshot" on desktop_action is an alias for desktop_screenshot
+  assert.equal(desktopPlan("/v1/desktop_action", { action: "screenshot" }).type, "desktop_screenshot");
+  const act = desktopPlan("/v1/desktop_action", { ...extra, action: "key", key: "a", return_screenshot: true, motion: "instant" });
+  assert.equal(act.type, "desktop_action");
+  assert.equal(act.body.return_screenshot, true);
+  assert.equal(act.body.motion, "instant");
+  assert.equal("secret" in act.body || "device_id" in act.body, false);
+  const batch = desktopPlan("/v1/desktop_batch", { ...extra, actions: [{ action: "key" }], settle_ms: 0 });
+  assert.equal(batch.type, "desktop_batch");
+  assert.deepEqual(batch.body.actions, [{ action: "key" }]);
+  assert.equal("secret" in batch.body, false);
+});
+
+test("desktopCapGap: computer_use first, then desktop_batch for batches", () => {
+  assert.equal(desktopCapGap({ caps: ["shell"] }, "desktop_action").missing, "computer_use");
+  assert.equal(desktopCapGap({ caps: ["computer_use"] }, "desktop_action"), null);
+  assert.equal(desktopCapGap({ caps: ["computer_use"] }, "desktop_batch").missing, "desktop_batch");
+  assert.equal(desktopCapGap({ caps: ["computer_use", "desktop_batch"] }, "desktop_batch"), null);
 });

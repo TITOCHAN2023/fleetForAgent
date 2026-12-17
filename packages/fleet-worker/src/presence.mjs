@@ -61,6 +61,71 @@ export const HEARTBEAT_WAIT_DEFAULT_MS = 3_000;
 export const HEARTBEAT_WAIT_MAX_MS = 10_000;
 export const DESKTOP_WAIT_MS = 8_000;
 export const COMPUTER_USE_CAP = "computer_use";
+export const DESKTOP_BATCH_CAP = "desktop_batch";
+
+// Agent-side limits the desktop wait budget mirrors (fleet-agent desktop.go /
+// desktop_confirm.go). The agent clamps to these, so the hub never has to wait
+// longer than they allow.
+const SETTLE_DEFAULT_MS = 1_500;
+const SETTLE_MAX_MS = 10_000;
+const WAIT_ACTION_MAX_MS = 5_000;
+const CONFIRM_DEFAULT_MS = 1_500;
+const CONFIRM_MAX_MS = 15_000;
+const TYPE_MAX_MS = 6_000; // Linux typing deadline (desktop_capture_linux.go)
+const BATCH_STEP_MS = 3_000;
+export const DESKTOP_BATCH_WAIT_MAX_MS = 90_000;
+
+function finiteMs(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function clampMs(v, fallback, max) {
+  const n = finiteMs(v);
+  if (n == null || n < 0) return fallback;
+  return Math.min(n, max);
+}
+
+/** Extra time one step may take beyond a quick click (wait, confirm countdown, typing). */
+function holdMs(step) {
+  const action = String(step?.action ?? "").trim().toLowerCase();
+  if (action === "type") return TYPE_MAX_MS;
+  if (action === "wait") return clampMs(step.duration_ms, 0, WAIT_ACTION_MAX_MS);
+  if (action === "confirm") {
+    const n = finiteMs(step.duration_ms);
+    return n == null || n <= 0 ? CONFIRM_DEFAULT_MS : Math.min(n, CONFIRM_MAX_MS);
+  }
+  return 0;
+}
+
+/** Longest a batch step may watch the screen after it ran (settle_ms / until). */
+function stepWatchMs(step) {
+  const settle = finiteMs(step?.settle_ms);
+  if (settle != null && settle > 0) return Math.min(settle, SETTLE_MAX_MS);
+  const until = String(step?.until ?? "").trim().toLowerCase();
+  return until === "change" || until === "stable" ? SETTLE_MAX_MS : 0;
+}
+
+/**
+ * How long the hub waits for a desktop reply: the transport base plus the
+ * worst case the agent may legitimately spend (holds, settle watches, the
+ * post-action screenshot). Batches are capped at DESKTOP_BATCH_WAIT_MAX_MS;
+ * the agent stops a batch before that cap (see desktopBatchDeadline).
+ */
+export function desktopWaitBudgetMs(type, body, base = DESKTOP_WAIT_MS) {
+  const b = body && typeof body === "object" ? body : {};
+  if (type === "desktop_action") {
+    const shot = b.return_screenshot ? clampMs(b.settle_ms, SETTLE_DEFAULT_MS, SETTLE_MAX_MS) : 0;
+    return base + holdMs(b) + shot;
+  }
+  if (type === "desktop_batch") {
+    const steps = Array.isArray(b.actions) ? b.actions : [];
+    let total = base + clampMs(b.settle_ms, SETTLE_DEFAULT_MS, SETTLE_MAX_MS);
+    for (const step of steps) total += BATCH_STEP_MS + holdMs(step) + stepWatchMs(step);
+    return Math.min(DESKTOP_BATCH_WAIT_MAX_MS, total);
+  }
+  return base;
+}
 
 /** Short printable agent_ver from hello/ping. Missing/invalid → undefined (keep stored). */
 export function agentVerFromBody(body) {
@@ -109,14 +174,55 @@ export function hasComputerUse(row) {
   return normalizeCaps(row && row.caps).includes(COMPUTER_USE_CAP);
 }
 
-export function unsupportedCapBody(row) {
+export const DESKTOP_PATHS = Object.freeze(["/v1/desktop_screenshot", "/v1/desktop_action", "/v1/desktop_batch"]);
+export const DESKTOP_TYPES = Object.freeze(["desktop_screenshot", "desktop_action", "desktop_batch"]);
+
+const pick = (body, keys) => Object.fromEntries(keys.map((k) => [k, body[k]]));
+const SHOT_KEYS = ["max_width", "max_height"];
+const BATCH_KEYS = ["actions", "motion", "settle_ms", "frame_id", ...SHOT_KEYS];
+const ACTION_KEYS = [
+  "action", "x", "y", "x2", "y2", "text", "key", "keys", "scroll_x", "scroll_y", "duration_ms", "frame_id",
+  "motion", "return_screenshot", "settle_ms", ...SHOT_KEYS,
+];
+
+/** The agent envelope (type + allow-listed body) for a /v1/desktop_* request. */
+export function desktopPlan(path, body) {
+  const b = body && typeof body === "object" ? body : {};
+  if (path.endsWith("desktop_screenshot") || b.action === "screenshot") {
+    return { type: "desktop_screenshot", body: pick(b, SHOT_KEYS) };
+  }
+  if (path.endsWith("desktop_batch")) return { type: "desktop_batch", body: pick(b, BATCH_KEYS) };
+  return { type: "desktop_action", body: pick(b, ACTION_KEYS) };
+}
+
+/** Hub reply when the device did not answer a desktop request in time. */
+export const DESKTOP_TIMEOUT_BODY = Object.freeze({
+  error: "timeout",
+  code: "TIMEOUT",
+  note: "outcome unknown: the device may have acted or still be acting. Take a desktop_screenshot before retrying; never resend the same input blindly.",
+});
+
+export function hasDesktopBatch(row) {
+  return normalizeCaps(row && row.caps).includes(DESKTOP_BATCH_CAP);
+}
+
+export function unsupportedCapBody(row, missing = COMPUTER_USE_CAP) {
   return {
     error: "unsupported",
     code: "UNSUPPORTED_CAP",
-    missing: COMPUTER_USE_CAP,
+    missing,
     agentVer: row && row.agentVer != null ? row.agentVer : "",
     os: row && row.os != null ? row.os : "",
   };
+}
+
+/** The 409 body if row's agent cannot take a desktop request of type, else null. */
+export function desktopCapGap(row, type) {
+  if (!hasComputerUse(row)) return unsupportedCapBody(row);
+  // Older agents silently drop an unknown envelope: fail fast instead of
+  // making the caller wait out the whole batch budget.
+  if (type === "desktop_batch" && !hasDesktopBatch(row)) return unsupportedCapBody(row, DESKTOP_BATCH_CAP);
+  return null;
 }
 
 /** Same fields list_computers already returns. Strips userId and anything else. */

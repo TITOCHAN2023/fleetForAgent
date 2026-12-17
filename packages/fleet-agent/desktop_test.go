@@ -314,3 +314,185 @@ func TestApproveDesktopInputSetsExpiry(t *testing.T) {
 		t.Fatalf("granted=%v expires=%v", a.desktopInputGranted, a.desktopInputExpires)
 	}
 }
+
+func TestDesktopBatchRunsAllAndReturnsOneShot(t *testing.T) {
+	f := &fakeDesk{}
+	a := &Agent{enabled: true, permit: PermitAllow, backend: f}
+	// seed a frame the batch's coordinates refer to
+	a.desktopScreenshotBody("f0", map[string]any{})
+	res := a.desktopBatchBody(map[string]any{
+		"frame_id": "f0",
+		"motion":   "instant",
+		"actions": []any{
+			map[string]any{"action": "left_click", "x": 10, "y": 10},
+			map[string]any{"action": "type", "text": "hi"},
+			map[string]any{"action": "key", "key": "Return"},
+		},
+	}, nil)
+	if ok, _ := res["ok"].(bool); !ok {
+		t.Fatalf("batch failed: %v", res)
+	}
+	if res["batch_ran"] != 3 {
+		t.Fatalf("batch_ran=%v want 3", res["batch_ran"])
+	}
+	if len(f.clicks) != 1 || len(f.typed) != 1 || len(f.keys) != 1 {
+		t.Fatalf("not all actions ran: clicks=%v typed=%v keys=%v", f.clicks, f.typed, f.keys)
+	}
+	if _, ok := res["frame_id"]; !ok {
+		t.Fatalf("batch result missing post-action screenshot: %v", res)
+	}
+}
+
+func TestDesktopBatchStopsAtStaleFrame(t *testing.T) {
+	f := &fakeDesk{}
+	a := &Agent{enabled: true, permit: PermitAllow, backend: f}
+	a.desktopScreenshotBody("f0", map[string]any{})
+	res := a.desktopBatchBody(map[string]any{
+		"frame_id": "wrong",
+		"actions":  []any{map[string]any{"action": "left_click", "x": 1, "y": 1}},
+	}, nil)
+	if res["code"] != "stale_frame" {
+		t.Fatalf("code=%v want stale_frame", res["code"])
+	}
+	if len(f.clicks) != 0 {
+		t.Fatalf("stale batch should not click, got %v", f.clicks)
+	}
+}
+
+func TestWatchSignatureDetectsChange(t *testing.T) {
+	a := solid(640, 360, color.RGBA{R: 10, G: 10, B: 10, A: 255})
+	sa := desktop.Signature(a)
+	if d := desktop.Diff(sa, sa); d.Changed != 0 {
+		t.Fatalf("identical frames differ: %d", d.Changed)
+	}
+	b := solid(640, 360, color.RGBA{R: 200, G: 200, B: 200, A: 255})
+	if d := desktop.Diff(sa, desktop.Signature(b)); d.Changed < 100 {
+		t.Fatalf("full repaint only changed %d tiles", d.Changed)
+	}
+}
+
+func TestDesktopBatchCountsOnceAgainstRateLimit(t *testing.T) {
+	f := &fakeDesk{}
+	a := &Agent{enabled: true, permit: PermitAllow, backend: f}
+	a.desktopScreenshotBody("f0", map[string]any{})
+	steps := make([]any, 30)
+	for i := range steps {
+		steps[i] = map[string]any{"action": "key", "key": "Tab"}
+	}
+	attempted := 0
+	res := a.desktopBatchBody(map[string]any{"motion": "instant", "settle_ms": 0, "actions": steps}, func(map[string]any, bool) { attempted++ })
+	if ok, _ := res["ok"].(bool); !ok {
+		t.Fatalf("batch failed: %v", res)
+	}
+	if len(f.keys) != 30 || attempted != 30 {
+		t.Fatalf("keys=%d attempted=%d, want 30 each", len(f.keys), attempted)
+	}
+}
+
+// typeRepaints changes the screen on every TypeText; other input leaves it alone.
+type typeRepaints struct{ fakeDesk }
+
+func (f *typeRepaints) TypeText(text string) error {
+	f.img = solid(640, 360, color.RGBA{R: uint8(len(f.typed) * 50), G: 200, B: 10, A: 255})
+	return f.fakeDesk.TypeText(text)
+}
+
+func TestDesktopBatchUntilChangeComparesAgainstPreviousStep(t *testing.T) {
+	f := &typeRepaints{}
+	a := &Agent{enabled: true, permit: PermitAllow, backend: f}
+	a.desktopScreenshotBody("f0", map[string]any{})
+	start := time.Now()
+	res := a.desktopBatchBody(map[string]any{"motion": "instant", "settle_ms": 0, "actions": []any{
+		map[string]any{"action": "type", "text": "url"},
+		// Return does not repaint: the watch must wait out settle_ms instead
+		// of seeing the typed text as the change.
+		map[string]any{"action": "key", "key": "Return", "until": "change", "settle_ms": 300},
+	}}, nil)
+	if ok, _ := res["ok"].(bool); !ok {
+		t.Fatalf("batch failed: %v", res)
+	}
+	if waited := time.Since(start); waited < 250*time.Millisecond {
+		t.Fatalf("until:change returned after %v: compared against the stale frame", waited)
+	}
+}
+
+type nilCapture struct{ fakeDesk }
+
+func (f *nilCapture) Capture() (*image.RGBA, desktop.DisplayInfo, error) {
+	return nil, desktop.DisplayInfo{}, nil
+}
+
+func TestWatchScreenNilCaptureIsAnError(t *testing.T) {
+	if _, err := watchScreen(&nilCapture{}, "settle", 100*time.Millisecond, nil); err == nil {
+		t.Fatal("nil capture should be an error, not a panic or success")
+	}
+}
+
+func TestDesktopBatchWatchFailureReportsProgress(t *testing.T) {
+	f := &fakeDesk{}
+	a := &Agent{enabled: true, permit: PermitAllow, backend: f}
+	a.desktopScreenshotBody("f0", map[string]any{})
+	res := a.desktopBatchBody(map[string]any{"motion": "instant", "actions": []any{
+		map[string]any{"action": "key", "key": "a"},
+		map[string]any{"action": "key", "key": "b", "until": "stable"},
+	}}, func(step map[string]any, _ bool) {
+		if step["key"] == "b" {
+			f.captureErr = desktop.Err("capture_failed", "fleet: gone")
+		}
+	})
+	if ok, _ := res["ok"].(bool); ok {
+		t.Fatalf("want failure, got %v", res)
+	}
+	if res["batch_failed_at"] != 1 || res["batch_ran"] != 2 || res["batch_total"] != 2 {
+		t.Fatalf("progress fields wrong: %v", res)
+	}
+}
+
+// vetoDesk is a backend whose confirm countdown is always cancelled by a person.
+type vetoDesk struct{ fakeDesk }
+
+func (f *vetoDesk) ConfirmClick(x, y int, window time.Duration) (bool, error) { return false, nil }
+
+func TestDesktopBatchStopsAtVetoedConfirm(t *testing.T) {
+	f := &vetoDesk{}
+	a := &Agent{enabled: true, permit: PermitAllow, backend: f}
+	a.desktopScreenshotBody("f0", map[string]any{})
+	var delivered []bool
+	res := a.desktopBatchBody(map[string]any{"motion": "instant", "settle_ms": 0, "actions": []any{
+		map[string]any{"action": "confirm", "x": 10, "y": 10},
+		map[string]any{"action": "key", "key": "Return"},
+	}}, func(_ map[string]any, d bool) { delivered = append(delivered, d) })
+	if ok, _ := res["ok"].(bool); ok || res["status"] != "vetoed" || res["batch_failed_phase"] != "vetoed" {
+		t.Fatalf("veto should stop the batch: %v", res)
+	}
+	if res["batch_ran"] != 0 || len(f.keys) != 0 {
+		t.Fatalf("ran past a veto: batch_ran=%v keys=%v", res["batch_ran"], f.keys)
+	}
+	if len(delivered) != 1 || delivered[0] {
+		t.Fatalf("vetoed confirm must be audited as not delivered: %v", delivered)
+	}
+}
+
+func TestDesktopBatchRejectsBadStepBeforeRunning(t *testing.T) {
+	for name, bad := range map[string]map[string]any{
+		"unknown action": {"action": "screenshot"},
+		"missing x":      {"action": "left_click", "y": 1},
+		"until typo":     {"action": "key", "key": "a", "until": "changed"},
+		"motion typo":    {"action": "key", "key": "a", "motion": "quick"},
+		"empty type":     {"action": "type"},
+	} {
+		f := &fakeDesk{}
+		a := &Agent{enabled: true, permit: PermitAllow, backend: f}
+		a.desktopScreenshotBody("f0", map[string]any{})
+		res := a.desktopBatchBody(map[string]any{"actions": []any{
+			map[string]any{"action": "key", "key": "Tab"},
+			bad,
+		}}, nil)
+		if res["code"] != "bad_request" || res["batch_failed_at"] != 1 || res["batch_ran"] != 0 {
+			t.Errorf("%s: %v", name, res)
+		}
+		if len(f.keys) != 0 {
+			t.Errorf("%s: step 0 ran before validation: %v", name, f.keys)
+		}
+	}
+}

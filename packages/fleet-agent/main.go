@@ -201,6 +201,9 @@ type Agent struct {
 	peerCancelRecovery       map[string]*pluginPeerSession
 	peerRecoveryOrder        []string
 	hb                       time.Duration
+	sleeping                 bool
+	wakeCh                   chan struct{}
+	lastActivity             time.Time
 	restarting               bool
 	updateCommitting         bool
 	activeWork               int
@@ -569,10 +572,12 @@ func (a *Agent) connect(hub string) error {
 		a.authKid = ""
 	}
 	a.authRevoked = false
+	a.sleeping = false
+	a.lastActivity = time.Now()
 	a.conn = "online"
 	a.log("info", "online id="+deviceID)
 	a.save()
-	hello := Envelope{V: 1, Type: "hello", ID: fmt.Sprintf("%d", time.Now().UnixNano()), T: time.Now().UnixMilli(), Body: map[string]any{
+	helloBody := map[string]any{
 		"os":        osKind(),
 		"arch":      runtime.GOARCH,
 		"hostname":  deviceName(),
@@ -581,14 +586,19 @@ func (a *Agent) connect(hub string) error {
 		"permit":    string(a.permit),
 		"egress":    "internet",
 		"device_id": deviceID,
-	}}
+	}
 	a.mu.Unlock()
+	if provider, pushTok := fetchAndroidPushToken(); provider != "" && pushTok != "" {
+		helloBody["wake_push"] = map[string]any{"provider": provider, "token": pushTok}
+	}
+	hello := Envelope{V: 1, Type: "hello", ID: fmt.Sprintf("%d", time.Now().UnixNano()), T: time.Now().UnixMilli(), Body: helloBody}
 	a.pushUI()
 	_ = wsjson.Write(ctx, c, hello)
 	go a.readLoop(ctx, c)
 	go a.coalesceLoop(ctx, c)
 	go a.heartbeatLoop(ctx, c)
 	go a.autoUpdateLoop(ctx)
+	go a.idleSleepLoop(ctx, c)
 	return nil
 }
 
@@ -599,6 +609,16 @@ func (a *Agent) maintain() {
 		pollInterval = 5 * time.Second
 	}
 	for {
+		a.mu.Lock()
+		sleeping := a.sleeping
+		wakeCh := a.wakeCh
+		a.mu.Unlock()
+		if sleeping && wakeCh != nil {
+			// Zero wakeups while sleeping; resume immediately on /api/wake.
+			<-wakeCh
+			backoff = time.Second
+			continue
+		}
 		time.Sleep(pollInterval)
 		a.mu.Lock()
 		want := a.wantsReconnectLocked()
@@ -699,7 +719,7 @@ func (a *Agent) readLoop(ctx context.Context, c *websocket.Conn) {
 		a.mu.Lock()
 		if a.ws == c {
 			a.ws = nil
-			if a.conn != "auth_failed" {
+			if a.conn != "auth_failed" && a.conn != "sleeping" {
 				a.conn = "offline"
 			}
 			a.paneSinks = nil
@@ -729,8 +749,11 @@ func (a *Agent) readLoop(ctx context.Context, c *websocket.Conn) {
 		case "pong":
 			a.noteHubUpdate(env.Body)
 		case "ask_heartbeat":
+			a.noteActivity()
 			a.noteHubUpdate(env.Body)
 			go a.sendPresence(ctx, c)
+		case "sleep_ok":
+			// Hub acknowledged Wake-on-Push sleep.
 		case "ping":
 			a.noteHubUpdate(env.Body)
 			pingID := env.ID
@@ -829,6 +852,7 @@ func (a *Agent) handleAuthRevoked(c *websocket.Conn, env Envelope) bool {
 // dispatchEnvelope is shared by every data transport. Keep business message
 // handling here so adding RTC cannot fork shell, pane, desktop, or plugin rules.
 func (a *Agent) dispatchEnvelope(ctx context.Context, sink EnvelopeSink, env Envelope) {
+	a.noteActivity()
 	ctx = context.WithValue(ctx, pluginPrincipalKey{}, a.activityActor(ctx))
 	a.activityRequestAs(ctx, env)
 	sink = a.activitySink(sink)
@@ -1253,7 +1277,7 @@ func main() {
 
 	dir := fleetHome()
 	_ = os.MkdirAll(dir, 0o700)
-	agent := &Agent{permit: PermitAsk, autoUpdate: false, conn: "offline", cfgPath: configPath(), panes: pane.NewSupervisor()}
+	agent := &Agent{permit: PermitAsk, autoUpdate: false, conn: "offline", cfgPath: configPath(), panes: pane.NewSupervisor(), wakeCh: make(chan struct{}, 1), lastActivity: time.Now()}
 	agent.load()
 
 	mux := http.NewServeMux()
@@ -1306,6 +1330,9 @@ func main() {
 		}
 		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
 		agent.mu.Lock()
+		agent.sleeping = false
+		agent.lastActivity = time.Now()
+		agent.signalWakeLocked()
 		if body.Token != "" && body.Token != hubTokenPublic(agent.hubToken) && body.Token != "set" {
 			changed := strings.TrimSpace(body.Token) != strings.TrimSpace(agent.hubToken)
 			agent.hubToken = body.Token
@@ -1330,6 +1357,10 @@ func main() {
 		s := agent.publicSnapshot()
 		agent.mu.Unlock()
 		writeJSON(w, s)
+	})
+	mux.HandleFunc("/api/wake", func(w http.ResponseWriter, r *http.Request) {
+		alreadyOnline := agent.wakeFromSleep()
+		writeJSON(w, map[string]any{"ok": true, "already_online": alreadyOnline})
 	})
 	mux.HandleFunc("/api/approve", func(w http.ResponseWriter, r *http.Request) {
 		agent.approve()

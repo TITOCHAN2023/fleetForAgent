@@ -122,11 +122,22 @@ class BridgeHttpServer(
                 .put("locked", FleetGuard.isDeviceLocked(ctx))
                 .put("accessibility", FleetAccessibilityService.instance() != null)
                 .put("notifications", FleetNotificationService.instance() != null)
+                .put("fcm_ready", BridgeConfig.getPushToken(ctx).isNotEmpty())
                 .put("foreground_package", FleetAccessibilityService.currentPackage().orEmpty())
                 .put("width", dm.widthPixels)
                 .put("height", dm.heightPixels)
                 .put("battery_pct", battery)
             writeJson(out, 200, resp)
+            return
+        }
+
+        if (method == "GET" && path == "/v1/push-token") {
+            val tok = FleetMessagingService.fetchTokenSync(ctx)
+            if (tok.isNotEmpty()) {
+                writeJson(out, 200, JSONObject().put("ok", true).put("provider", "fcm").put("token", tok))
+            } else {
+                writeJson(out, 503, JSONObject().put("ok", false).put("code", "fcm_unavailable").put("error", "FCM token not ready"))
+            }
             return
         }
 

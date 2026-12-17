@@ -23,6 +23,7 @@ import {
   type RateLimit,
 } from "./edge-guard.mjs";
 import { handleOAuth } from "./oauth";
+import { sendFcmWake } from "./fcm";
 export { RoomRelayDO } from "./room-relay";
 import { readRoomBody } from "./room-relay";
 import { applyBannedState, rejectIfBanned } from "./ban.mjs";
@@ -143,6 +144,7 @@ export interface Env {
   SOURCE_TAG?: string;
   SOURCE_WORKFLOW_RUN?: string;
   SOURCE_BUNDLE_SHA256?: string;
+  FCM_SERVICE_ACCOUNT_JSON?: string;
 }
 
 export { PeerSessionDO };
@@ -2599,6 +2601,9 @@ export class DeviceDO implements DurableObject {
   });
   private beatSeq = 0;
   private beatWaiters: Array<() => void> = [];
+  private wakeWaiters = new Set<(ws: WebSocket) => void>();
+  private lastWakeSentAt = 0;
+  private sleeping = false;
   private desktopWaiters = new Map<
     string,
     {
@@ -2859,8 +2864,8 @@ export class DeviceDO implements DurableObject {
     }
 
     if (url.pathname === "/run" && request.method === "POST") {
-      const sockets = this.ctx.getWebSockets();
-      if (sockets.length === 0) return json({ error: "offline" }, 409);
+      const ws = await this.ensureDeviceSocket();
+      if (!ws) return json({ error: "offline" }, 409);
       const body = (await request.json()) as {
         command: string;
         wait_ms?: number;
@@ -2868,13 +2873,13 @@ export class DeviceDO implements DurableObject {
         request_id?: string;
       };
       const fp = deviceFingerprint(request, body.fingerprint);
-      const att = (sockets[0]!.deserializeAttachment() ?? {}) as WsAttachment;
+      const att = (ws.deserializeAttachment() ?? {}) as WsAttachment;
       if (body.request_id != null && !att.caps?.includes("operation_recovery_v1")) return json({ error: "operation recovery unsupported" }, 409);
       let corr: string;
       try { corr = body.request_id == null ? crypto.randomUUID() : await operationCorr(fp, body.request_id); }
       catch { return json({ error: "request_id must be a UUID" }, 400); }
       await this.claimSession(fp, corr);
-      sockets[0]!.send(
+      ws.send(
         JSON.stringify(
           envelope("run", withFingerprint({ command: body.command, mode: "pane", ...(body.request_id != null ? { request_id: body.request_id } : {}) }, fp), corr),
         ),
@@ -2886,8 +2891,8 @@ export class DeviceDO implements DurableObject {
     }
 
     if (url.pathname === "/plugin" && request.method === "POST") {
-      const sockets = this.ctx.getWebSockets();
-      if (sockets.length === 0) return json({ error: "offline" }, 409);
+      const ws = await this.ensureDeviceSocket();
+      if (!ws) return json({ error: "offline" }, 409);
       const body = (await request.json()) as Record<string, unknown>;
       const fp = deviceFingerprint(request);
       const corr = crypto.randomUUID();
@@ -2897,7 +2902,7 @@ export class DeviceDO implements DurableObject {
         { status: "pending" },
         Date.now() + DEVICE_ACTIVE_SESSION_TTL_MS,
       );
-      sockets[0]!.send(JSON.stringify(envelope("plugin", body, corr)));
+      ws.send(JSON.stringify(envelope("plugin", body, corr)));
       return json({ corr, status: "pending" });
     }
 
@@ -2915,8 +2920,8 @@ export class DeviceDO implements DurableObject {
     }
 
     if (url.pathname === "/type" && request.method === "POST") {
-      const sockets = this.ctx.getWebSockets();
-      if (sockets.length === 0) return json({ error: "offline" }, 409);
+      const ws = await this.ensureDeviceSocket();
+      if (!ws) return json({ error: "offline" }, 409);
       const body = (await request.json()) as {
         keys?: string;
         key?: string;
@@ -2926,7 +2931,7 @@ export class DeviceDO implements DurableObject {
       const fp = deviceFingerprint(request, body.fingerprint);
       const resolved = await this.resolveSession(fp, body.corr);
       if (resolved.drop) return json({ ok: true, status: "typed" });
-      sockets[0]!.send(
+      ws.send(
         JSON.stringify(
           envelope(
             "type",
@@ -3000,9 +3005,8 @@ export class DeviceDO implements DurableObject {
     }
 
     if (url.pathname === "/desktop" && request.method === "POST") {
-      const sockets = this.ctx.getWebSockets();
-      if (sockets.length === 0) return json({ error: "offline" }, 409);
-      const ws = sockets[0]!;
+      const ws = await this.ensureDeviceSocket();
+      if (!ws) return json({ error: "offline" }, 409);
       const att = (ws.deserializeAttachment() ?? {}) as WsAttachment;
       if (!Array.isArray(att.caps)) {
         return json({ error: "not ready", code: "NOT_READY" }, 409);
@@ -3021,17 +3025,17 @@ export class DeviceDO implements DurableObject {
     }
 
     if (url.pathname === "/heartbeat" && request.method === "POST") {
-      const sockets = this.ctx.getWebSockets();
-      if (sockets.length === 0) return json({ error: "offline" }, 409);
+      const ws = await this.ensureDeviceSocket();
+      if (!ws) return json({ error: "offline" }, 409);
       const body = (await request.json().catch(() => ({}))) as {
         device_id?: string;
         wait_ms?: number;
       };
-      const att = (sockets[0]!.deserializeAttachment() ?? {}) as { deviceId?: string };
+      const att = (ws.deserializeAttachment() ?? {}) as { deviceId?: string };
       const id = body.device_id || att.deviceId || "unknown";
       const waitMs = clampHeartbeatWaitMs(body.wait_ms);
       const pending = this.waitNextBeat(waitMs);
-      sockets[0]!.send(JSON.stringify(envelope("ask_heartbeat", updateAdvert(this.env))));
+      ws.send(JSON.stringify(envelope("ask_heartbeat", updateAdvert(this.env))));
       const got = await pending;
       if (!got) return json({ error: "no heartbeat" }, 409);
       const res = await this.fleet().fetch(
@@ -3115,7 +3119,27 @@ export class DeviceDO implements DurableObject {
         ...(permit ? { permit } : {}),
         ...(arch !== undefined ? { arch } : {}),
       });
-      if (!marked.ok) ws.close(1008, "token reset");
+      if (!marked.ok) {
+        ws.close(1008, "token reset");
+        return;
+      }
+      if (parsed.body.wake_push) {
+        await this.storeWakePush(att.deviceId ?? "unknown", parsed.body.wake_push);
+      }
+      this.sleeping = false;
+      await this.ctx.storage.delete("sleeping");
+      for (const resolve of this.wakeWaiters) resolve(ws);
+      this.wakeWaiters.clear();
+      return;
+    }
+
+    if (parsed.type === "sleep") {
+      if (parsed.body.wake_push) {
+        await this.storeWakePush(att.deviceId ?? "unknown", parsed.body.wake_push);
+      }
+      this.sleeping = true;
+      await this.ctx.storage.put("sleeping", true);
+      ws.send(JSON.stringify(envelope("sleep_ok", {}, parsed.id)));
       return;
     }
 
@@ -3354,6 +3378,13 @@ export class DeviceDO implements DurableObject {
       connectionId?: string;
     };
     if (att.deviceId) {
+      const isSleeping = this.sleeping || Boolean(await this.ctx.storage.get<boolean>("sleeping"));
+      const wake = await this.ctx.storage.get<{ provider?: string; token?: string }>("wake_push");
+      if (isSleeping && wake?.provider === "fcm" && wake.token && this.env.FCM_SERVICE_ACCOUNT_JSON) {
+        // Intentional Wake-on-Push sleep: keep the device wakeable/online in the
+        // catalog so the next operator call triggers an FCM high-priority wake.
+        return;
+      }
       // Every socket releases its own generation. FleetDO's connection-id CAS
       // makes replacement closes harmless and still lets the newest socket
       // mark itself offline if close events arrive out of order.
@@ -3365,6 +3396,70 @@ export class DeviceDO implements DurableObject {
         connectionId: att.connectionId,
       });
     }
+  }
+
+  private async storeWakePush(deviceId: string, raw: unknown) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+    const obj = raw as Record<string, unknown>;
+    const provider = String(obj.provider ?? "").trim().toLowerCase();
+    const token = String(obj.token ?? "").trim();
+    if (provider !== "fcm" || token.length < 20 || token.length > 512) return;
+    await this.ctx.storage.put("wake_push", {
+      provider,
+      token,
+      deviceId,
+      updatedAt: Date.now(),
+    });
+  }
+
+  private async ensureDeviceSocket(timeoutMs = 10_000): Promise<WebSocket | null> {
+    const sockets = this.ctx.getWebSockets();
+    if (sockets.length > 0) return sockets[0]!;
+    if (!this.env.FCM_SERVICE_ACCOUNT_JSON) return null;
+    const wake = await this.ctx.storage.get<{
+      provider?: string;
+      token?: string;
+      deviceId?: string;
+    }>("wake_push");
+    if (!wake || wake.provider !== "fcm" || !wake.token) return null;
+
+    let resolver: ((ws: WebSocket) => void) | null = null;
+    const wait = new Promise<WebSocket | null>((resolve) => {
+      const timer = setTimeout(() => {
+        if (resolver) this.wakeWaiters.delete(resolver);
+        resolve(null);
+      }, timeoutMs);
+      resolver = (ws: WebSocket) => {
+        clearTimeout(timer);
+        this.wakeWaiters.delete(resolver!);
+        resolve(ws);
+      };
+      this.wakeWaiters.add(resolver);
+    });
+
+    const now = Date.now();
+    if (now - this.lastWakeSentAt > 3000) {
+      this.lastWakeSentAt = now;
+      const res = await sendFcmWake(
+        this.env.FCM_SERVICE_ACCOUNT_JSON,
+        wake.token,
+        wake.deviceId ?? "unknown",
+      );
+      if (res.unregistered) {
+        await this.ctx.storage.delete("wake_push");
+        await this.ctx.storage.delete("sleeping");
+        this.sleeping = false;
+        if (resolver) this.wakeWaiters.delete(resolver);
+        return null;
+      }
+    }
+
+    const already = this.ctx.getWebSockets();
+    if (already.length > 0) {
+      if (resolver) this.wakeWaiters.delete(resolver);
+      return already[0]!;
+    }
+    return await wait;
   }
 
   private fleet() {

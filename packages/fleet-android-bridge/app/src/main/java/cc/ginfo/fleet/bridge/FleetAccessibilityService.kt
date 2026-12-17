@@ -7,19 +7,31 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Display
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 class FleetAccessibilityService : AccessibilityService() {
@@ -36,6 +48,196 @@ class FleetAccessibilityService : AccessibilityService() {
         val pkg = event?.packageName?.toString()
         if (!pkg.isNullOrBlank()) {
             foregroundPkg.set(pkg)
+        }
+        if (event != null && pkg != packageName) {
+            // Our own overlays do not count as the screen changing.
+            lastUiEventAt.set(SystemClock.uptimeMillis())
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                windowStateSeq.incrementAndGet()
+            }
+        }
+    }
+
+    /**
+     * Blocks until no UI event arrived for [quietMs], or [timeoutMs] passes.
+     * This replaces screenshot polling: takeScreenshot allows ~3 frames/s.
+     */
+    fun waitIdle(quietMs: Long, timeoutMs: Long): JSONObject {
+        val start = SystemClock.uptimeMillis()
+        val deadline = start + timeoutMs
+        while (true) {
+            val now = SystemClock.uptimeMillis()
+            if (now - lastUiEventAt.get() >= quietMs) {
+                return JSONObject().put("idle", true).put("waited_ms", now - start)
+            }
+            if (now >= deadline) {
+                return JSONObject().put("idle", false).put("waited_ms", now - start)
+            }
+            Thread.sleep(30)
+        }
+    }
+
+    /**
+     * Shows a marker at (x, y) and a countdown bar with a Cancel button, then
+     * taps (x, y) unless the person pressed Cancel or switched/left the app.
+     * Runs on a request thread; views are touched only on the main thread.
+     */
+    fun confirmTap(x: Float, y: Float, durationMs: Long): JSONObject {
+        val window = durationMs.coerceIn(500L, 15_000L)
+        val cancelled = AtomicBoolean(false)
+        val startSeq = windowStateSeq.get()
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        val views = ArrayList<View>()
+        val dm = resources.displayMetrics
+        val shown = CountDownLatch(1)
+        var label: TextView? = null
+        mainHandler.post {
+            try {
+                val overlayFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                val ring = (48 * dm.density).toInt()
+                val marker = View(this).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setStroke((4 * dm.density).toInt(), Color.rgb(255, 59, 48))
+                        setColor(Color.argb(40, 255, 59, 48))
+                    }
+                }
+                wm.addView(marker, WindowManager.LayoutParams(
+                    ring, ring, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    overlayFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, PixelFormat.TRANSLUCENT,
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    this.x = x.toInt() - ring / 2
+                    this.y = y.toInt() - ring / 2
+                })
+                views.add(marker)
+
+                val pad = (12 * dm.density).toInt()
+                val text = TextView(this).apply {
+                    setTextColor(Color.WHITE)
+                    textSize = 16f
+                }
+                label = text
+                val cancel = Button(this).apply {
+                    setText(R.string.confirm_cancel)
+                    setOnClickListener { cancelled.set(true) }
+                }
+                val bar = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(pad, pad, pad, pad)
+                    setBackgroundColor(Color.argb(230, 30, 30, 30))
+                    addView(text, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                    addView(cancel)
+                }
+                // Keep the bar away from the target so it never covers it.
+                val atTop = y > dm.heightPixels / 2f
+                wm.addView(bar, WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, overlayFlags, PixelFormat.TRANSLUCENT,
+                ).apply { gravity = if (atTop) Gravity.TOP else Gravity.BOTTOM })
+                views.add(bar)
+            } finally {
+                shown.countDown()
+            }
+        }
+        shown.await(2, TimeUnit.SECONDS)
+
+        val start = SystemClock.uptimeMillis()
+        var reason = ""
+        while (true) {
+            val left = window - (SystemClock.uptimeMillis() - start)
+            if (cancelled.get()) { reason = "cancelled"; break }
+            if (windowStateSeq.get() != startSeq) { reason = "screen_changed"; break }
+            if (left <= 0) break
+            val secs = String.format("%.1f", left / 1000.0)
+            mainHandler.post { label?.text = getString(R.string.confirm_countdown, secs) }
+            Thread.sleep(100)
+        }
+        val removed = CountDownLatch(1)
+        mainHandler.post {
+            for (v in views) {
+                try { wm.removeView(v) } catch (_: Throwable) {}
+            }
+            removed.countDown()
+        }
+        removed.await(2, TimeUnit.SECONDS)
+        if (reason.isNotEmpty()) {
+            return JSONObject().put("confirmed", false).put("reason", reason)
+        }
+        Thread.sleep(60) // let the overlay leave before the gesture lands
+        val ok = tap(x, y, 1)
+        return JSONObject().put("confirmed", ok).put("reason", if (ok) "" else "tap_failed")
+    }
+
+    /**
+     * Clicks the visible element whose text / content description / view id
+     * contains the query (case-insensitive; exact text matches win).
+     * [index] is 1-based; 0 means the match must be unique.
+     */
+    fun tapElement(text: String, desc: String, id: String, index: Int): JSONObject {
+        val root = rootInActiveWindow ?: return JSONObject().put("code", "no_window").put("error", "no active window")
+        val matches = ArrayList<AccessibilityNodeInfo>()
+        val q = text.trim().lowercase()
+        val qd = desc.trim().lowercase()
+        val qi = id.trim().lowercase()
+        fun label(n: AccessibilityNodeInfo) =
+            n.text?.toString()?.trim().orEmpty().ifEmpty { n.contentDescription?.toString()?.trim().orEmpty() }
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 24) return
+            if (node.isVisibleToUser) {
+                val t = node.text?.toString()?.lowercase().orEmpty()
+                val d = node.contentDescription?.toString()?.lowercase().orEmpty()
+                val v = node.viewIdResourceName?.lowercase().orEmpty()
+                val hit = (q.isEmpty() || t.contains(q) || d.contains(q)) &&
+                    (qd.isEmpty() || d.contains(qd)) &&
+                    (qi.isEmpty() || v.substringAfterLast('/') == qi || v.contains(qi))
+                if (hit) matches.add(AccessibilityNodeInfo.obtain(node))
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i)
+                walk(child, depth + 1)
+                child?.recycle()
+            }
+        }
+        try {
+            walk(root, 0)
+            val exact = if (q.isEmpty()) matches else matches.filter {
+                it.text?.toString()?.trim()?.lowercase() == q || it.contentDescription?.toString()?.trim()?.lowercase() == q
+            }
+            val pool = exact.ifEmpty { matches }
+            val candidates = JSONArray(pool.take(20).map { label(it) })
+            if (pool.isEmpty()) {
+                return JSONObject().put("code", "element_not_found")
+                    .put("error", "no visible element matches; call ui to list them")
+            }
+            if (index == 0 && pool.size > 1) {
+                return JSONObject().put("code", "ambiguous_element")
+                    .put("error", "${pool.size} elements match ${candidates}; pass index (1-based) or a longer text")
+                    .put("candidates", candidates)
+            }
+            val pick = pool.getOrNull(if (index == 0) 0 else index - 1)
+                ?: return JSONObject().put("code", "element_not_found").put("error", "index $index out of ${pool.size} matches")
+            val rect = Rect().also { pick.getBoundsInScreen(it) }
+            var node: AccessibilityNodeInfo? = AccessibilityNodeInfo.obtain(pick)
+            var clicked = false
+            while (node != null && !clicked) {
+                if (node.isClickable) clicked = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                val parent = if (clicked) null else node.parent
+                node.recycle()
+                node = parent
+            }
+            val method = if (clicked) "click" else "gesture"
+            if (!clicked && !tap(rect.exactCenterX(), rect.exactCenterY(), 1)) {
+                return JSONObject().put("code", "action_failed").put("error", "could not click ${label(pick)}")
+            }
+            return JSONObject().put("ok", true).put("text", label(pick)).put("method", method)
+                .put("bounds", JSONArray(listOf(rect.left, rect.top, rect.right, rect.bottom)))
+        } finally {
+            for (m in matches) m.recycle()
+            root.recycle()
         }
     }
 
@@ -334,6 +536,8 @@ class FleetAccessibilityService : AccessibilityService() {
     companion object {
         private val instanceRef = AtomicReference<FleetAccessibilityService?>(null)
         private val foregroundPkg = AtomicReference<String?>(null)
+        private val lastUiEventAt = AtomicLong(0L)
+        private val windowStateSeq = AtomicLong(0L)
 
         fun instance(): FleetAccessibilityService? = instanceRef.get()
         fun currentPackage(): String? = foregroundPkg.get()

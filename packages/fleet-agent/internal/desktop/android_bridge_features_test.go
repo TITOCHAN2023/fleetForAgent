@@ -1,0 +1,167 @@
+package desktop
+
+import (
+	"bytes"
+	"encoding/json"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeBridge is a FleetBridge with every feature: a 1440px-wide screen it
+// scales to androidCaptureWidth, one rate-limited screenshot, idle, confirm
+// and element taps.
+type fakeBridge struct {
+	mu        sync.Mutex
+	shots     []time.Time
+	limitOnce bool
+	actions   []map[string]any
+	confirms  []map[string]any
+	idleQuery string
+}
+
+func (f *fakeBridge) handler(t *testing.T) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		switch r.URL.Path {
+		case "/v1/health":
+			_, _ = w.Write([]byte(`{"ok":true,"screen_w":1440,"screen_h":3120,"features":["scaled_capture","idle","confirm","elements"]}`))
+		case "/v1/screenshot":
+			f.shots = append(f.shots, time.Now())
+			if f.limitOnce {
+				f.limitOnce = false
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"code":"rate_limited","error":"screenshot rate-limited"}`))
+				return
+			}
+			if r.URL.Query().Get("fmt") != "jpeg" || r.URL.Query().Get("max_w") != "720" {
+				t.Errorf("screenshot query = %q, want scaled jpeg", r.URL.RawQuery)
+			}
+			img := image.NewRGBA(image.Rect(0, 0, 720, 1560))
+			for y := 0; y < 1560; y += 4 {
+				for x := 0; x < 720; x += 4 {
+					img.SetRGBA(x, y, color.RGBA{R: uint8(x), G: uint8(y), B: 90, A: 255})
+				}
+			}
+			var buf bytes.Buffer
+			_ = jpeg.Encode(&buf, img, nil)
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(buf.Bytes())
+		case "/v1/idle":
+			f.idleQuery = r.URL.RawQuery
+			_, _ = w.Write([]byte(`{"idle":true,"waited_ms":310}`))
+		case "/v1/confirm":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.confirms = append(f.confirms, body)
+			_, _ = w.Write([]byte(`{"confirmed":false,"reason":"cancelled"}`))
+		case "/v1/ui":
+			_, _ = w.Write([]byte(`{"package":"com.example","nodes":[{"text":"Send","cx":1000,"cy":2000,"bounds":[900,1900,1100,2100],"click":true}]}`))
+		case "/v1/action":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.actions = append(f.actions, body)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+}
+
+func newFakeBridge(t *testing.T) (*fakeBridge, *androidBridgeBackend) {
+	f := &fakeBridge{}
+	srv := httptest.NewServer(f.handler(t))
+	t.Cleanup(srv.Close)
+	t.Setenv("FLEET_ANDROID_BRIDGE", srv.URL)
+	t.Setenv("FLEET_ANDROID_BRIDGE_TOKEN", "x")
+	return f, newAndroidBridge()
+}
+
+func TestAndroidScaledCaptureMapsTapsBackToNative(t *testing.T) {
+	f, b := newFakeBridge(t)
+	img, info, err := b.Capture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img.Bounds().Dx() != 720 || info.Width != 720 {
+		t.Fatalf("captured %v info %+v, want the 720px scaled frame", img.Bounds(), info)
+	}
+	// A tap at the captured image's (360, 780) is native (720, 1560): 1440/720 = 2x.
+	if err := b.Click(pointerLeft, 1, 360, 780); err != nil {
+		t.Fatal(err)
+	}
+	got := f.actions[0]
+	if got["x"] != float64(720) || got["y"] != float64(1560) {
+		t.Fatalf("tap sent at %v,%v, want native 720,1560", got["x"], got["y"])
+	}
+}
+
+func TestAndroidCaptureSpacesAndRetriesRateLimit(t *testing.T) {
+	f, b := newFakeBridge(t)
+	if _, _, err := b.Capture(); err != nil {
+		t.Fatal(err)
+	}
+	f.limitOnce = true
+	if _, _, err := b.Capture(); err != nil {
+		t.Fatalf("a rate-limited shot should be retried: %v", err)
+	}
+	if len(f.shots) != 3 {
+		t.Fatalf("shots=%d, want 3 (ok, limited, retry)", len(f.shots))
+	}
+	if gap := f.shots[1].Sub(f.shots[0]); gap < androidShotInterval-10*time.Millisecond {
+		t.Fatalf("second shot after %v, want >= %v", gap, androidShotInterval)
+	}
+}
+
+func TestAndroidIdleConfirmAndElements(t *testing.T) {
+	f, b := newFakeBridge(t)
+	idle, err := b.WaitIdle(300*time.Millisecond, 2*time.Second)
+	if err != nil || !idle || f.idleQuery != "quiet_ms=300&timeout_ms=2000" {
+		t.Fatalf("idle=%v err=%v query=%q", idle, err, f.idleQuery)
+	}
+	confirmed, err := b.ConfirmClick(100, 200, 1500*time.Millisecond)
+	if err != nil || confirmed {
+		t.Fatalf("confirmed=%v err=%v, want a cancelled confirm", confirmed, err)
+	}
+	if c := f.confirms[0]; c["x"] != float64(200) || c["y"] != float64(400) || c["duration_ms"] != float64(1500) {
+		t.Fatalf("confirm body %v, want native 200,400 for 1500ms", c)
+	}
+	tree, err := b.UIElements(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := tree["nodes"].([]any)[0].(map[string]any)
+	if node["cx"] != 500 || node["cy"] != 1000 {
+		t.Fatalf("element centre %v,%v, want captured-image 500,1000", node["cx"], node["cy"])
+	}
+	if err := b.TapElement(ElementQuery{Text: "Send"}); err != nil {
+		t.Fatal(err)
+	}
+	if a := f.actions[0]; a["type"] != "tap_element" || a["text"] != "Send" {
+		t.Fatalf("tap_element body %v", a)
+	}
+}
+
+func TestOldBridgeWithoutFeaturesKeepsPNGPathAndRefusesNewVerbs(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound) // no /v1/health features at all
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("FLEET_ANDROID_BRIDGE", srv.URL)
+	b := newAndroidBridge()
+	if _, err := b.WaitIdle(time.Millisecond, time.Millisecond); err != ErrIdleUnsupported {
+		t.Fatalf("WaitIdle err=%v, want ErrIdleUnsupported", err)
+	}
+	if _, err := b.ConfirmClick(1, 1, time.Second); err == nil {
+		t.Fatal("confirm on an old bridge should be refused")
+	}
+	if x, y := b.toNative(10, 20); x != 10 || y != 20 {
+		t.Fatalf("old bridge must not scale taps: %d,%d", x, y)
+	}
+}

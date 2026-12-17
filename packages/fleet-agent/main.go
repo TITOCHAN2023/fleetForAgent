@@ -689,6 +689,9 @@ func agentCaps() []string {
 	if desktop.Supported() {
 		caps = append(caps, "computer_use", "desktop_batch")
 	}
+	if desktop.AndroidBridgeConfigured() {
+		caps = append(caps, "phone_use") // ui, tap_element, open_app
+	}
 	return caps
 }
 

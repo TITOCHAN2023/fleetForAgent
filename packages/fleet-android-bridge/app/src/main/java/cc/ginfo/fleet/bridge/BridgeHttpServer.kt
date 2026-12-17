@@ -17,7 +17,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** What this bridge build can do; the agent reads it from /v1/health. */
-private val FEATURES = listOf("scaled_capture", "idle", "confirm", "elements")
+private val FEATURES = listOf("scaled_capture", "idle", "confirm", "elements", "element_refs")
 
 class BridgeHttpServer(
     private val ctx: Context,
@@ -231,11 +231,17 @@ class BridgeHttpServer(
             }
             val type = body.optString("type").trim().lowercase()
             if (type == "tap_element") {
-                val res = svc.tapElement(body.optString("text"), body.optString("desc"), body.optString("id"), body.optInt("index", 0))
+                val ref = body.optString("ref").trim()
+                val res = if (ref.isNotEmpty()) {
+                    svc.tapRef(ref)
+                } else {
+                    svc.tapElement(body.optString("text"), body.optString("desc"), body.optString("id"), body.optInt("index", 0))
+                }
                 val status = when (res.optString("code")) {
                     "" -> 200
+                    "bad_request" -> 400
                     "element_not_found" -> 404
-                    "ambiguous_element" -> 409
+                    "ambiguous_element", "stale_target" -> 409
                     else -> 422
                 }
                 writeJson(out, status, res)

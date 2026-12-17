@@ -546,11 +546,12 @@ func TestPhoneUIAndElementActions(t *testing.T) {
 	res := a.desktopBatchBody(map[string]any{"settle_ms": 0, "actions": []any{
 		map[string]any{"action": "open_app", "package": "com.example"},
 		map[string]any{"action": "tap_element", "text": "Send"},
+		map[string]any{"action": "tap_element", "ref": " u4.2 "},
 	}}, nil)
 	if ok, _ := res["ok"].(bool); !ok {
 		t.Fatalf("batch failed: %v", res)
 	}
-	if len(f.opened) != 1 || len(f.tapped) != 1 || f.tapped[0].Text != "Send" {
+	if len(f.opened) != 1 || len(f.tapped) != 2 || f.tapped[0].Text != "Send" || f.tapped[1].Ref != "u4.2" {
 		t.Fatalf("opened=%v tapped=%v", f.opened, f.tapped)
 	}
 	bad := a.desktopBatchBody(map[string]any{"actions": []any{map[string]any{"action": "tap_element"}}}, nil)

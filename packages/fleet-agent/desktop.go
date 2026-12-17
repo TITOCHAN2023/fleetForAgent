@@ -402,7 +402,7 @@ func validateBatchStep(m map[string]any) string {
 	case action == "key" && strings.TrimSpace(desktop.AsString(m["key"])) == "" && m["keys"] == nil:
 		return "key needs key or keys"
 	case action == "tap_element" && elementQuery(m).Empty():
-		return "tap_element needs text, desc or id"
+		return "tap_element needs ref (from ui), text, desc or id"
 	case action == "open_app" && strings.TrimSpace(desktop.AsString(m["package"])) == "":
 		return "open_app needs package"
 	}
@@ -867,6 +867,7 @@ func (a *Agent) runDesktopAction(be desktop.Backend, frame *desktop.DesktopFrame
 
 func elementQuery(body map[string]any) desktop.ElementQuery {
 	return desktop.ElementQuery{
+		Ref:   strings.TrimSpace(desktop.AsString(body["ref"])),
 		Text:  strings.TrimSpace(desktop.AsString(body["text"])),
 		Desc:  strings.TrimSpace(desktop.AsString(body["desc"])),
 		ID:    strings.TrimSpace(desktop.AsString(body["id"])),

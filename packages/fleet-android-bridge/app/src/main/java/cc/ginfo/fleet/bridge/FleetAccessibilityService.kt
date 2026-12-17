@@ -220,24 +220,103 @@ class FleetAccessibilityService : AccessibilityService() {
             }
             val pick = pool.getOrNull(if (index == 0) 0 else index - 1)
                 ?: return JSONObject().put("code", "element_not_found").put("error", "index $index out of ${pool.size} matches")
-            val rect = Rect().also { pick.getBoundsInScreen(it) }
-            var node: AccessibilityNodeInfo? = AccessibilityNodeInfo.obtain(pick)
-            var clicked = false
-            while (node != null && !clicked) {
-                if (node.isClickable) clicked = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                val parent = if (clicked) null else node.parent
-                node.recycle()
-                node = parent
-            }
-            val method = if (clicked) "click" else "gesture"
-            if (!clicked && !tap(rect.exactCenterX(), rect.exactCenterY(), 1)) {
-                return JSONObject().put("code", "action_failed").put("error", "could not click ${label(pick)}")
-            }
-            return JSONObject().put("ok", true).put("text", label(pick)).put("method", method)
-                .put("bounds", JSONArray(listOf(rect.left, rect.top, rect.right, rect.bottom)))
+            return clickNode(pick, label(pick))
         } finally {
             for (m in matches) m.recycle()
             root.recycle()
+        }
+    }
+
+    /**
+     * Clicks [pick] through accessibility (the node or its nearest clickable
+     * ancestor), falling back to a tap on its centre.
+     */
+    private fun clickNode(pick: AccessibilityNodeInfo, label: String): JSONObject {
+        val rect = Rect().also { pick.getBoundsInScreen(it) }
+        var node: AccessibilityNodeInfo? = AccessibilityNodeInfo.obtain(pick)
+        var clicked = false
+        while (node != null && !clicked) {
+            if (node.isClickable) clicked = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            val parent = if (clicked) null else node.parent
+            node.recycle()
+            node = parent
+        }
+        val method = if (clicked) "click" else "gesture"
+        if (!clicked && !tap(rect.exactCenterX(), rect.exactCenterY(), 1)) {
+            return JSONObject().put("code", "action_failed").put("error", "could not click $label")
+        }
+        return JSONObject().put("ok", true).put("text", label).put("method", method)
+            .put("bounds", JSONArray(listOf(rect.left, rect.top, rect.right, rect.bottom)))
+    }
+
+    /**
+     * What [dumpUiTree] remembers about a listed element, to check it again
+     * right before [tapRef] acts on it. An editable field's text is its value,
+     * not its name, so typing into it does not make it stale.
+     */
+    private class UiSnap(
+        val path: IntArray,
+        val pkg: String,
+        val cls: String,
+        val viewId: String,
+        val name: String,
+        val bounds: Rect,
+    )
+
+    private class UiListing(val gen: Long, val snaps: List<UiSnap>)
+
+    private val uiGen = AtomicLong(0)
+    private val uiListing = AtomicReference(UiListing(0, emptyList()))
+
+    private fun snapName(node: AccessibilityNodeInfo): String {
+        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+        if (node.isEditable) return desc + "\u0000" + node.hintText?.toString()?.trim().orEmpty()
+        return node.text?.toString()?.trim().orEmpty() + "\u0000" + desc
+    }
+
+    /**
+     * Clicks the element listed as [ref] ("u<gen>.<n>") by the last ui call,
+     * after checking it is still that element: same window, path, class, id,
+     * name and bounds. Anything else is stale_target, never a guess.
+     */
+    fun tapRef(ref: String): JSONObject {
+        fun stale(why: String) = JSONObject().put("code", "stale_target")
+            .put("error", "element $ref changed ($why); call ui again and use the new ref")
+        val m = Regex("""^u(\d+)\.(\d+)$""").matchEntire(ref.trim())
+            ?: return JSONObject().put("code", "bad_request").put("error", "ref looks like u3.12 (from ui)")
+        val gen = m.groupValues[1].toLongOrNull() ?: -1
+        val n = m.groupValues[2].toIntOrNull() ?: 0
+        val listing = uiListing.get()
+        if (gen != listing.gen) return stale("a newer ui listing replaced it")
+        val snap = listing.snaps.getOrNull(n - 1)
+            ?: return JSONObject().put("code", "element_not_found").put("error", "no element $ref in the last ui listing")
+        val root = rootInActiveWindow ?: return stale("no active window")
+        if (root.packageName?.toString().orEmpty() != snap.pkg) {
+            root.recycle()
+            return stale("another app is in front")
+        }
+        var node: AccessibilityNodeInfo = root
+        for (i in snap.path) {
+            val child = if (i < node.childCount) node.getChild(i) else null
+            node.recycle()
+            node = child ?: return stale("element gone")
+        }
+        try {
+            val rect = Rect().also { node.getBoundsInScreen(it) }
+            val why = when {
+                !node.isVisibleToUser -> "no longer visible"
+                node.className?.toString().orEmpty() != snap.cls -> "another kind of element"
+                node.viewIdResourceName.orEmpty() != snap.viewId -> "id changed"
+                snapName(node) != snap.name -> "label changed"
+                listOf(rect.left - snap.bounds.left, rect.top - snap.bounds.top, rect.right - snap.bounds.right, rect.bottom - snap.bounds.bottom)
+                    .any { kotlin.math.abs(it) > 2 } -> "moved (scrolled or relaid out)"
+                else -> null
+            }
+            if (why != null) return stale(why)
+            val label = node.text?.toString()?.trim().orEmpty().ifEmpty { node.contentDescription?.toString()?.trim().orEmpty() }
+            return clickNode(node, label).put("ref", ref)
+        } finally {
+            node.recycle()
         }
     }
 
@@ -323,6 +402,11 @@ class FleetAccessibilityService : AccessibilityService() {
         val sw = dm.widthPixels
         val sh = dm.heightPixels
 
+        val gen = uiGen.incrementAndGet()
+        val snaps = ArrayList<UiSnap>()
+        val pkg = root?.packageName?.toString().orEmpty()
+        val path = ArrayList<Int>()
+
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || depth > 24 || arr.length() >= maxNodes) return
             node.getBoundsInScreen(rect)
@@ -338,6 +422,10 @@ class FleetAccessibilityService : AccessibilityService() {
                 val obj = JSONObject()
                 val cls = node.className?.toString()?.substringAfterLast('.').orEmpty()
                 val viewId = node.viewIdResourceName?.substringAfterLast('/').orEmpty()
+                snaps.add(
+                    UiSnap(path.toIntArray(), pkg, node.className?.toString().orEmpty(), node.viewIdResourceName.orEmpty(), snapName(node), Rect(rect)),
+                )
+                obj.put("ref", "u$gen.${snaps.size}")
                 if (cls.isNotEmpty()) obj.put("cls", cls)
                 if (viewId.isNotEmpty()) obj.put("id", viewId)
                 if (text.isNotEmpty()) obj.put("text", text.take(160))
@@ -354,7 +442,9 @@ class FleetAccessibilityService : AccessibilityService() {
             for (i in 0 until node.childCount) {
                 if (arr.length() >= maxNodes) break
                 val child = node.getChild(i)
+                path.add(i)
                 walk(child, depth + 1)
+                path.removeAt(path.size - 1)
                 child?.recycle()
             }
         }
@@ -364,6 +454,8 @@ class FleetAccessibilityService : AccessibilityService() {
         } finally {
             root?.recycle()
         }
+        // A slower, older listing must not replace a newer one.
+        uiListing.getAndUpdate { if (it.gen > gen) it else UiListing(gen, snaps) }
         return JSONObject()
             .put("package", foregroundPkg.get().orEmpty())
             .put("width", sw)

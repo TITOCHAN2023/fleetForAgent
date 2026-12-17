@@ -31,7 +31,7 @@ func (f *fakeBridge) handler(t *testing.T) http.Handler {
 		defer f.mu.Unlock()
 		switch r.URL.Path {
 		case "/v1/health":
-			_, _ = w.Write([]byte(`{"ok":true,"screen_w":1440,"screen_h":3120,"features":["scaled_capture","idle","confirm","elements"]}`))
+			_, _ = w.Write([]byte(`{"ok":true,"screen_w":1440,"screen_h":3120,"features":["scaled_capture","idle","confirm","elements","element_refs"]}`))
 		case "/v1/screenshot":
 			f.shots = append(f.shots, time.Now())
 			if f.limitOnce {
@@ -67,6 +67,11 @@ func (f *fakeBridge) handler(t *testing.T) http.Handler {
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			f.actions = append(f.actions, body)
+			if body["ref"] == "u1.9" {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"code":"stale_target","error":"element u1.9 changed (moved); call ui again"}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"ok":true}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -163,5 +168,35 @@ func TestOldBridgeWithoutFeaturesKeepsPNGPathAndRefusesNewVerbs(t *testing.T) {
 	}
 	if x, y := b.toNative(10, 20); x != 10 || y != 20 {
 		t.Fatalf("old bridge must not scale taps: %d,%d", x, y)
+	}
+}
+
+func TestAndroidTapElementByRef(t *testing.T) {
+	f, b := newFakeBridge(t)
+	if err := b.TapElement(ElementQuery{Ref: "u1.2", Text: "ignored"}); err != nil {
+		t.Fatal(err)
+	}
+	if a := f.actions[0]; a["ref"] != "u1.2" || a["text"] != nil {
+		t.Fatalf("ref tap body %v, want only the ref", a)
+	}
+	err := b.TapElement(ElementQuery{Ref: "u1.9"})
+	if got := MapErr(err)["code"]; got != "stale_target" {
+		t.Fatalf("stale ref: code=%v err=%v", got, err)
+	}
+}
+
+func TestAndroidRefNeedsElementRefsFeature(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/health" {
+			_, _ = w.Write([]byte(`{"ok":true,"features":["elements"]}`))
+			return
+		}
+		t.Errorf("unexpected %s", r.URL.Path)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("FLEET_ANDROID_BRIDGE", srv.URL)
+	err := newAndroidBridge().TapElement(ElementQuery{Ref: "u1.1"})
+	if got := MapErr(err)["code"]; got != "unsupported_action" {
+		t.Fatalf("ref on an old bridge: code=%v", got)
 	}
 }

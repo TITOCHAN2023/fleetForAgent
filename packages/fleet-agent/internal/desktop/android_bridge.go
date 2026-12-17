@@ -42,6 +42,7 @@ const (
 	bridgeFeatIdle          = "idle"
 	bridgeFeatConfirm       = "confirm"
 	bridgeFeatElements      = "elements"
+	bridgeFeatElementRefs   = "element_refs"
 )
 
 type androidBridgeBackend struct {
@@ -365,10 +366,13 @@ func (b *androidBridgeBackend) ConfirmClick(x, y int, window time.Duration) (boo
 	return res.Confirmed, nil
 }
 
-// ElementQuery picks one on-screen element by its text, content
-// description or view id (substring, case-insensitive; exact text wins).
-// Index is 1-based among several matches; 0 requires a unique match.
+// ElementQuery picks one on-screen element: by Ref, as the last ui listing
+// numbered it (checked again before the tap; stale_target if it changed), or
+// by its text, content description or view id (substring, case-insensitive;
+// exact text wins). Index is 1-based among several matches; 0 requires a
+// unique match.
 type ElementQuery struct {
+	Ref   string `json:"ref,omitempty"`
 	Text  string `json:"text,omitempty"`
 	Desc  string `json:"desc,omitempty"`
 	ID    string `json:"id,omitempty"`
@@ -376,7 +380,7 @@ type ElementQuery struct {
 }
 
 // Empty reports a query that names no element.
-func (q ElementQuery) Empty() bool { return q.Text == "" && q.Desc == "" && q.ID == "" }
+func (q ElementQuery) Empty() bool { return q.Ref == "" && q.Text == "" && q.Desc == "" && q.ID == "" }
 
 // PhoneBackend is implemented by backends that see the UI tree (Android).
 type PhoneBackend interface {
@@ -420,6 +424,12 @@ func (b *androidBridgeBackend) UIElements(limit int) (map[string]any, error) {
 func (b *androidBridgeBackend) TapElement(q ElementQuery) error {
 	if !b.has(bridgeFeatElements) {
 		return desktopError{code: "unsupported_action", msg: "fleet: tap_element needs a newer FleetBridge app"}
+	}
+	if q.Ref != "" {
+		if !b.has(bridgeFeatElementRefs) {
+			return desktopError{code: "unsupported_action", msg: "fleet: tap_element ref needs a newer FleetBridge app; match by text, desc or id"}
+		}
+		return b.action(map[string]any{"type": "tap_element", "ref": q.Ref})
 	}
 	return b.action(map[string]any{"type": "tap_element", "text": q.Text, "desc": q.Desc, "id": q.ID, "index": q.Index})
 }

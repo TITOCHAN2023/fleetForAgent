@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.Display
 import android.view.Gravity
 import android.view.View
@@ -61,13 +62,18 @@ class FleetAccessibilityService : AccessibilityService() {
     /**
      * Blocks until no UI event arrived for [quietMs], or [timeoutMs] passes.
      * This replaces screenshot polling: takeScreenshot allows ~3 frames/s.
+     *
+     * The quiet time counts from this call at the earliest: right after a tap
+     * the app has not reacted yet, and the last event is old. A caller that
+     * gives no time to wait ([timeoutMs] < [quietMs]) just gets the state now.
      */
     fun waitIdle(quietMs: Long, timeoutMs: Long): JSONObject {
         val start = SystemClock.uptimeMillis()
         val deadline = start + timeoutMs
+        val notBefore = if (timeoutMs >= quietMs) start else 0L
         while (true) {
             val now = SystemClock.uptimeMillis()
-            if (now - lastUiEventAt.get() >= quietMs) {
+            if (now - maxOf(lastUiEventAt.get(), notBefore) >= quietMs) {
                 return JSONObject().put("idle", true).put("waited_ms", now - start)
             }
             if (now >= deadline) {
@@ -80,6 +86,7 @@ class FleetAccessibilityService : AccessibilityService() {
     /**
      * Shows a marker at (x, y) and a countdown bar with a Cancel button, then
      * taps (x, y) unless the person pressed Cancel or switched/left the app.
+     * If the countdown cannot be shown, nobody could cancel: it does not tap.
      * Runs on a request thread; views are touched only on the main thread.
      */
     fun confirmTap(x: Float, y: Float, durationMs: Long): JSONObject {
@@ -90,6 +97,7 @@ class FleetAccessibilityService : AccessibilityService() {
         val views = ArrayList<View>()
         val dm = resources.displayMetrics
         val shown = CountDownLatch(1)
+        val visible = AtomicBoolean(false)
         var label: TextView? = null
         mainHandler.post {
             try {
@@ -139,6 +147,9 @@ class FleetAccessibilityService : AccessibilityService() {
                     WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, overlayFlags, PixelFormat.TRANSLUCENT,
                 ).apply { gravity = if (atTop) Gravity.TOP else Gravity.BOTTOM })
                 views.add(bar)
+                visible.set(true)
+            } catch (t: Throwable) {
+                Log.w("FleetBridge", "confirm overlay failed", t)
             } finally {
                 shown.countDown()
             }
@@ -149,6 +160,7 @@ class FleetAccessibilityService : AccessibilityService() {
         var reason = ""
         while (true) {
             val left = window - (SystemClock.uptimeMillis() - start)
+            if (!visible.get()) { reason = "overlay_failed"; break }
             if (cancelled.get()) { reason = "cancelled"; break }
             if (windowStateSeq.get() != startSeq) { reason = "screen_changed"; break }
             if (left <= 0) break
@@ -164,6 +176,10 @@ class FleetAccessibilityService : AccessibilityService() {
             removed.countDown()
         }
         removed.await(2, TimeUnit.SECONDS)
+        if (reason == "overlay_failed") {
+            return JSONObject().put("code", "confirm_unavailable")
+                .put("error", "could not show the confirm countdown on the phone; nothing was tapped")
+        }
         if (reason.isNotEmpty()) {
             return JSONObject().put("confirmed", false).put("reason", reason)
         }

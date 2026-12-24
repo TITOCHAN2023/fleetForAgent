@@ -8,13 +8,14 @@ import (
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 )
 
 // fakeBridge is a FleetBridge with every feature: a 1440px-wide screen it
-// scales to androidCaptureWidth, one rate-limited screenshot, idle, confirm
+// scales to androidCaptureShort, one rate-limited screenshot, idle, confirm
 // and element taps.
 type fakeBridge struct {
 	mu        sync.Mutex
@@ -126,6 +127,10 @@ func TestAndroidCaptureSpacesAndRetriesRateLimit(t *testing.T) {
 
 func TestAndroidIdleConfirmAndElements(t *testing.T) {
 	f, b := newFakeBridge(t)
+	// Coordinates belong to a frame: take one first, as the agent does.
+	if _, _, err := b.Capture(); err != nil {
+		t.Fatal(err)
+	}
 	idle, err := b.WaitIdle(300*time.Millisecond, 2*time.Second)
 	if err != nil || !idle || f.idleQuery != "quiet_ms=300&timeout_ms=2000" {
 		t.Fatalf("idle=%v err=%v query=%q", idle, err, f.idleQuery)
@@ -198,5 +203,86 @@ func TestAndroidRefNeedsElementRefsFeature(t *testing.T) {
 	err := newAndroidBridge().TapElement(ElementQuery{Ref: "u1.1"})
 	if got := MapErr(err)["code"]; got != "unsupported_action" {
 		t.Fatalf("ref on an old bridge: code=%v", got)
+	}
+}
+
+// The phone is turned between two screenshots, within bridgeProbeTTL: the
+// second frame and the taps on it must use the new size.
+func TestAndroidRotationUpdatesScale(t *testing.T) {
+	var mu sync.Mutex
+	w0, h0 := 1080, 2400
+	turnBeforeShot := false
+	var tap map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/v1/health":
+			_ = json.NewEncoder(w).Encode(map[string]any{"screen_w": w0, "screen_h": h0, "features": []string{"scaled_capture"}})
+		case "/v1/screenshot":
+			if turnBeforeShot {
+				turnBeforeShot = false
+				w0, h0 = h0, w0
+			}
+			maxW, _ := strconv.Atoi(r.URL.Query().Get("max_w"))
+			iw, ih := w0, h0
+			if maxW > 0 && maxW < w0 {
+				iw, ih = maxW, h0*maxW/w0
+			}
+			_ = jpeg.Encode(w, image.NewRGBA(image.Rect(0, 0, iw, ih)), nil)
+		case "/v1/action":
+			_ = json.NewDecoder(r.Body).Decode(&tap)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("FLEET_ANDROID_BRIDGE", srv.URL)
+	t.Setenv("FLEET_ANDROID_BRIDGE_TOKEN", "x")
+	b := newAndroidBridge()
+
+	check := func(when string, wantW, wantH int) {
+		t.Helper()
+		_, info, err := b.Capture()
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		if info.Width != wantW || info.Height != wantH {
+			t.Fatalf("%s: frame %dx%d, want %dx%d", when, info.Width, info.Height, wantW, wantH)
+		}
+		if err := b.Click(pointerLeft, 1, info.Width/2, info.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if tap["x"] != float64(w0/2) || tap["y"] != float64(h0/2) {
+			t.Fatalf("%s: centre tap sent at %v,%v on a %dx%d screen", when, tap["x"], tap["y"], w0, h0)
+		}
+	}
+	check("portrait", 720, 1600)
+	mu.Lock()
+	w0, h0 = h0, w0
+	mu.Unlock()
+	check("landscape", 1600, 720)
+	mu.Lock()
+	turnBeforeShot = true
+	mu.Unlock()
+	check("turned between probe and shot", 720, 1600)
+}
+
+func TestAndroidConfirmWithoutOverlayIsAnError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/health" {
+			_, _ = w.Write([]byte(`{"features":["confirm"]}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"code":"confirm_unavailable","error":"could not show the confirm countdown"}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("FLEET_ANDROID_BRIDGE", srv.URL)
+	t.Setenv("FLEET_ANDROID_BRIDGE_TOKEN", "x")
+	ok, err := newAndroidBridge().ConfirmClick(1, 1, time.Second)
+	if de, is := err.(desktopError); ok || !is || de.code != "confirm_unavailable" {
+		t.Fatalf("confirmed=%v err=%v, want confirm_unavailable", ok, err)
 	}
 }

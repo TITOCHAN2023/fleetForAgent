@@ -205,11 +205,8 @@ class BridgeHttpServer(
                 writeJson(out, 400, JSONObject().put("code", "bad_json").put("error", "invalid JSON body"))
                 return
             }
-            writeJson(
-                out,
-                200,
-                svc.confirmTap(body.optDouble("x").toFloat(), body.optDouble("y").toFloat(), body.optLong("duration_ms", 1500L)),
-            )
+            val res = svc.confirmTap(body.optDouble("x").toFloat(), body.optDouble("y").toFloat(), body.optLong("duration_ms", 1500L))
+            writeJson(out, if (res.has("code")) 422 else 200, res)
             return
         }
 

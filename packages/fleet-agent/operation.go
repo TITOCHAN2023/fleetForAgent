@@ -25,6 +25,20 @@ type operationReceipt struct {
 	FinishedAt int64  `json:"finished_at,omitempty"`
 }
 
+// maxCachedOperations bounds memory, not commands: disk keeps every receipt.
+const maxCachedOperations = 4096
+
+func (a *Agent) cacheOperationLocked(key, path string, row *operationReceipt) {
+	if path != "" && len(a.operations) >= maxCachedOperations {
+		for k, r := range a.operations {
+			if r.Status != "running" {
+				delete(a.operations, k)
+			}
+		}
+	}
+	a.operations[key] = row
+}
+
 func digestOperation(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
@@ -108,13 +122,6 @@ func writeOperation(path string, row operationReceipt, create bool) error {
 		return err
 	}
 	if create {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return err
-		}
-		if len(entries) >= 4096 {
-			return fmt.Errorf("operation receipt store full; archive reviewed receipts before creating more")
-		}
 		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			return err
@@ -181,7 +188,7 @@ func (a *Agent) handleRecoverableRun(ctx context.Context, sink EnvelopeSink, cor
 		return
 	}
 	if row != nil {
-		a.operations[key] = row
+		a.cacheOperationLocked(key, path, row)
 		copy := *row
 		a.operationMu.Unlock()
 		a.replyStoredRun(ctx, sink, corr, cmd, fp, &copy)
@@ -193,7 +200,7 @@ func (a *Agent) handleRecoverableRun(ctx context.Context, sink EnvelopeSink, cor
 		_ = sink(ctx, resultEnv(corr, false, 126, "", "cannot persist operation intent; command not started"))
 		return
 	}
-	a.operations[key] = row
+	a.cacheOperationLocked(key, path, row)
 	a.operationMu.Unlock()
 	tracked := func(sendCtx context.Context, env Envelope) error {
 		env.Body["input_hash"] = input

@@ -16,6 +16,8 @@ type Entry struct {
 	Expires   int64  `json:"expires"`
 	Complete  bool   `json:"complete"`
 	Retryable bool   `json:"retryable,omitempty"`
+	// Finished orders eviction. Receipts written by older versions lack it.
+	Finished int64 `json:"finished,omitempty"`
 }
 type Claim struct {
 	Execute     bool
@@ -27,6 +29,7 @@ type Store struct {
 	mu      sync.Mutex
 	objects *vault.Objects
 	index   map[string]Entry
+	spill   spill
 }
 
 func Open(dir string, c *vault.Cipher) (*Store, error) {
@@ -36,19 +39,19 @@ func Open(dir string, c *vault.Cipher) (*Store, error) {
 	}
 	s := &Store{objects: objects, index: map[string]Entry{}}
 	b, err := objects.Read("index")
-	if os.IsNotExist(err) {
-		return s, nil
-	}
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	if json.Unmarshal(b, &s.index) != nil || len(s.index) > 512 {
+	if err == nil && (json.Unmarshal(b, &s.index) != nil || s.index == nil) {
 		return nil, errors.New("invalid invocation receipt index")
 	}
 	for id, e := range s.index {
 		if len(id) > 4096 || len(e.Digest) != 64 || e.Expires <= 0 {
 			return nil, errors.New("invalid invocation receipt")
 		}
+	}
+	if err := s.spill.load(objects); err != nil {
+		return nil, err
 	}
 	return s, nil
 }
@@ -74,16 +77,10 @@ func (s *Store) Claim(id, digest string, expires time.Time) (Claim, error) {
 			return Claim{}, errors.New("correlation reused with different input or caller")
 		}
 		if e.Retryable {
-			e.Retryable, e.Complete = false, false
-			next := make(map[string]Entry, len(s.index))
-			for k, v := range s.index {
-				next[k] = v
-			}
-			next[id] = e
-			if err := s.save(next); err != nil {
+			e.Retryable, e.Complete, e.Finished = false, false, 0
+			if err := s.put(id, e, now); err != nil {
 				return Claim{}, err
 			}
-			s.index = next
 			return Claim{Execute: true}, nil
 		}
 		if !e.Complete {
@@ -95,28 +92,48 @@ func (s *Store) Claim(id, digest string, expires time.Time) (Claim, error) {
 		}
 		return Claim{Reply: b}, nil
 	}
+	if e, ok := s.spill.pending[hashID(id)]; ok {
+		if e.Digest != digest {
+			return Claim{}, errors.New("correlation reused with different input or caller")
+		}
+		return Claim{Interrupted: true}, nil
+	}
+	if s.spill.isRetired(id, now) {
+		return Claim{}, ErrReplyEvicted
+	}
+	// The durable intent is committed before any native program starts.
+	if err := s.put(id, Entry{Digest: digest, Expires: expires.UnixMilli()}, now); err != nil {
+		return Claim{}, err
+	}
+	return Claim{Execute: true}, nil
+}
+
+// put saves one entry, making room first. Spilled state is durable before the
+// index drops it, so a crash at any point leaves at least one record of an id.
+func (s *Store) put(id string, e Entry, now int64) error {
 	next := make(map[string]Entry, len(s.index)+1)
-	for key, e := range s.index {
-		if !e.Complete || e.Expires >= now {
-			next[key] = e
+	for key, old := range s.index {
+		if key != id && (!old.Complete || old.Expires >= now) {
+			next[key] = old
 		}
 	}
-	if len(next) >= 512 {
-		return Claim{}, errors.New("invocation receipt capacity reached")
+	if len(next) >= maxIndex {
+		if err := s.spill.makeRoom(s.objects, next, now); err != nil {
+			return err
+		}
 	}
-	next[id] = Entry{Digest: digest, Expires: expires.UnixMilli()}
-	// The durable intent is committed before any native program starts.
+	next[id] = e
 	if err := s.save(next); err != nil {
-		return Claim{}, err
+		return err
 	}
 	old := s.index
 	s.index = next
-	for key := range old {
-		if _, ok := next[key]; !ok {
+	for key, e := range old {
+		if _, ok := next[key]; !ok && e.Complete {
 			_ = s.objects.Remove("reply/" + key)
 		}
 	}
-	return Claim{Execute: true}, nil
+	return nil
 }
 func (s *Store) Complete(id string, reply json.RawMessage) error {
 	return s.finish(id, reply, false)
@@ -134,6 +151,11 @@ func (s *Store) finish(id string, reply json.RawMessage, retryable bool) error {
 		return errors.New("receipt store closed for handoff")
 	}
 	e, ok := s.index[id]
+	spilled := false
+	if !ok {
+		e, ok = s.spill.pending[hashID(id)]
+		spilled = ok
+	}
 	if !ok {
 		return errors.New("missing invocation receipt")
 	}
@@ -143,17 +165,16 @@ func (s *Store) finish(id string, reply json.RawMessage, retryable bool) error {
 	if err := s.objects.Write("reply/"+id, reply); err != nil {
 		return err
 	}
-	next := make(map[string]Entry, len(s.index))
-	for k, v := range s.index {
-		next[k] = v
-	}
+	now := time.Now().UnixMilli()
 	e.Complete = true
 	e.Retryable = retryable
-	next[id] = e
-	if err := s.save(next); err != nil {
+	e.Finished = now
+	if err := s.put(id, e, now); err != nil {
 		return err
 	}
-	s.index = next
+	if spilled {
+		s.spill.forgetPending(s.objects, id)
+	}
 	return nil
 }
 func (s *Store) EnableEncryption(c *vault.Cipher) error {
@@ -168,6 +189,9 @@ func (s *Store) Lookup(id string) (Claim, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e, ok := s.index[id]
+	if !ok {
+		e, ok = s.spill.pending[hashID(id)]
+	}
 	if !ok || e.Complete && e.Expires < time.Now().UnixMilli() {
 		return Claim{}, os.ErrNotExist
 	}

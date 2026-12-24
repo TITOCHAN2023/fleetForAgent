@@ -29,10 +29,10 @@ const (
 	androidShotInterval = 350 * time.Millisecond
 	// androidShotRetry covers Android 11, whose minimum interval is 1s.
 	androidShotRetry = time.Second
-	// androidCaptureWidth is the width the phone scales screenshots to (as
-	// JPEG) when the bridge can report native size. Encoding a full-size PNG
-	// on the phone costs hundreds of milliseconds per frame.
-	androidCaptureWidth = 720
+	// androidCaptureShort is the short side the phone scales screenshots to
+	// (as JPEG) when the bridge can report native size. Encoding a full-size
+	// PNG on the phone costs hundreds of milliseconds per frame.
+	androidCaptureShort = 720
 )
 
 // Bridge features, as /v1/health "features" lists them. Older FleetBridge
@@ -53,7 +53,9 @@ type androidBridgeBackend struct {
 	mu       sync.Mutex
 	probedAt time.Time
 	features map[string]bool
-	// scale is native pixels per captured pixel (1 when not scaled).
+	// scale is native pixels per captured pixel of the last frame (1 when not
+	// scaled). Only Capture changes it, so a tap uses the scale of the frame
+	// its coordinates came from, whatever a later probe says.
 	scale    float64
 	lastShot time.Time
 }
@@ -150,51 +152,59 @@ func (b *androidBridgeBackend) doTimeout(method, path string, payload any, timeo
 	return data, resp.Header, resp.StatusCode, nil
 }
 
-// probe reads the bridge's features and screen size (cached for
-// bridgeProbeTTL). An old or unreachable bridge reports no features.
-func (b *androidBridgeBackend) probe() (map[string]bool, float64) {
+// probe reads the bridge's features (cached for bridgeProbeTTL). An old or
+// unreachable bridge reports none.
+func (b *androidBridgeBackend) probe() map[string]bool {
 	b.mu.Lock()
 	if !b.probedAt.IsZero() && time.Since(b.probedAt) < bridgeProbeTTL {
-		f, s := b.features, b.scale
+		f := b.features
 		b.mu.Unlock()
-		return f, s
+		return f
 	}
 	b.mu.Unlock()
+	feats, _, _ := b.health()
+	return feats
+}
 
+// health asks the bridge for its features and its screen size right now (the
+// size swaps when the phone is rotated).
+func (b *androidBridgeBackend) health() (feats map[string]bool, w, h int) {
 	var health struct {
 		Features []string `json:"features"`
 		ScreenW  int      `json:"screen_w"`
+		ScreenH  int      `json:"screen_h"`
 	}
-	feats := map[string]bool{}
-	scale := 1.0
+	feats = map[string]bool{}
 	if data, _, err := b.do(http.MethodGet, "/v1/health", nil); err == nil && json.Unmarshal(data, &health) == nil {
 		for _, f := range health.Features {
 			feats[f] = true
 		}
-		if feats[bridgeFeatScaledCapture] && health.ScreenW > androidCaptureWidth {
-			scale = float64(health.ScreenW) / float64(androidCaptureWidth)
-		}
 	}
 	b.mu.Lock()
-	b.features, b.scale, b.probedAt = feats, scale, time.Now()
+	b.features, b.probedAt = feats, time.Now()
 	b.mu.Unlock()
-	return feats, scale
+	return feats, health.ScreenW, health.ScreenH
+}
+
+func (b *androidBridgeBackend) frameScale() float64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.scale
 }
 
 func (b *androidBridgeBackend) has(feature string) bool {
-	feats, _ := b.probe()
-	return feats[feature]
+	return b.probe()[feature]
 }
 
 // toNative maps captured-image pixels to the phone's native pixels.
 func (b *androidBridgeBackend) toNative(x, y int) (int, int) {
-	_, s := b.probe()
+	s := b.frameScale()
 	return int(float64(x)*s + 0.5), int(float64(y)*s + 0.5)
 }
 
 // fromNative maps native pixels to captured-image pixels.
 func (b *androidBridgeBackend) fromNative(x, y int) (int, int) {
-	_, s := b.probe()
+	s := b.frameScale()
 	return int(float64(x)/s + 0.5), int(float64(y)/s + 0.5)
 }
 
@@ -241,22 +251,49 @@ func rgbaCopy(img image.Image) *image.RGBA {
 }
 
 func (b *androidBridgeBackend) Capture() (*image.RGBA, DisplayInfo, error) {
-	feats, scale := b.probe()
-	path := "/v1/screenshot"
-	if feats[bridgeFeatScaledCapture] && scale > 1 {
-		path = fmt.Sprintf("/v1/screenshot?fmt=jpeg&q=88&max_w=%d", androidCaptureWidth)
+	rgba, scale, sized, err := b.captureFrame()
+	if err == nil && !sized {
+		// The phone was rotated between the size probe and the shot.
+		rgba, scale, sized, err = b.captureFrame()
 	}
-	data, err := b.screenshot(path)
 	if err != nil {
 		return nil, DisplayInfo{}, err
 	}
-	img, _, err := image.Decode(bytes.NewReader(data))
-	if err != nil {
-		return nil, DisplayInfo{}, desktopError{code: "capture_failed", msg: "fleet: decode Android screenshot: " + err.Error()}
+	if !sized {
+		return nil, DisplayInfo{}, desktopError{code: "capture_failed", msg: "fleet: the phone is rotating; take the screenshot again"}
 	}
-	rgba := rgbaCopy(img)
+	b.mu.Lock()
+	b.scale = scale
+	b.mu.Unlock()
 	bb := rgba.Bounds()
 	return rgba, DisplayInfo{ID: "android", Width: bb.Dx(), Height: bb.Dy(), Scale: 1.0}, nil
+}
+
+// captureFrame takes one frame at the size the screen has now and reports its
+// scale. sized=false: the frame does not have the orientation just probed, so
+// the scale is not known.
+func (b *androidBridgeBackend) captureFrame() (rgba *image.RGBA, scale float64, sized bool, err error) {
+	path, scale, w, h := "/v1/screenshot", 1.0, 0, 0
+	// Only a bridge that can scale needs its size read before every frame.
+	if b.has(bridgeFeatScaledCapture) {
+		_, w, h = b.health()
+		if short := min(w, h); short > androidCaptureShort {
+			maxW := int(float64(w)*androidCaptureShort/float64(short) + 0.5)
+			scale = float64(w) / float64(maxW)
+			path = fmt.Sprintf("/v1/screenshot?fmt=jpeg&q=88&max_w=%d", maxW)
+		}
+	}
+	data, err := b.screenshot(path)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, 0, false, desktopError{code: "capture_failed", msg: "fleet: decode Android screenshot: " + err.Error()}
+	}
+	rgba = rgbaCopy(img)
+	bb := rgba.Bounds()
+	return rgba, scale, scale == 1 || (bb.Dx() > bb.Dy()) == (w > h), nil
 }
 
 // screenshot fetches one frame, spacing requests to the platform's minimum

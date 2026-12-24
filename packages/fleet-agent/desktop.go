@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"image"
 	"strings"
@@ -379,6 +380,8 @@ var (
 		"middle_click": {true, xy}, "mouse_move": {true, xy}, "scroll": {true, xy},
 		"confirm": {true, xy}, "left_click_drag": {true, xyxy},
 		"type": {}, "key": {}, "wait": {},
+		// Android only (desktop.PhoneBackend).
+		"ui": {}, "tap_element": {}, "open_app": {},
 	}
 )
 
@@ -398,6 +401,10 @@ func validateBatchStep(m map[string]any) string {
 		return "text longer than 4KiB"
 	case action == "key" && strings.TrimSpace(desktop.AsString(m["key"])) == "" && m["keys"] == nil:
 		return "key needs key or keys"
+	case action == "tap_element" && elementQuery(m).Empty():
+		return "tap_element needs ref (from ui), text, desc or id"
+	case action == "open_app" && strings.TrimSpace(desktop.AsString(m["package"])) == "":
+		return "open_app needs package"
 	}
 	for _, k := range spec.coords {
 		if _, err := desktop.RequiredInt(m, k); err != nil {
@@ -470,6 +477,9 @@ func (a *Agent) desktopStepBody(body map[string]any, countRate bool) map[string]
 			time.Sleep(time.Duration(ms) * time.Millisecond)
 		}
 		return desktop.OK()
+	}
+	if action == "ui" {
+		return a.desktopUIBody(body)
 	}
 	spec, known := desktopActions[action]
 	if !known {
@@ -631,6 +641,12 @@ func (a *Agent) lastSigCopy() *desktop.Sig {
 // "change": first change; "stable": two consecutive near-identical captures.
 // "changed" is measured against base (nil: never changed).
 func watchScreen(be desktop.Backend, mode string, limit time.Duration, base *desktop.Sig) (watchResult, error) {
+	if iw, ok := be.(desktop.IdleWaiter); ok && mode != "change" {
+		res, err := watchIdle(iw, be, limit, base)
+		if !errors.Is(err, desktop.ErrIdleUnsupported) {
+			return res, err
+		}
+	}
 	start := time.Now()
 	var res watchResult
 	var prev *desktop.Sig
@@ -642,12 +658,12 @@ func watchScreen(be desktop.Backend, mode string, limit time.Duration, base *des
 		res.img, res.info, res.frames = img, info, res.frames+1
 		res.waited = time.Since(start)
 		if base != nil {
-			if d := desktop.Diff(*base, sig); d.Changed >= desktop.WatchChangedMin {
+			if d := desktop.Diff(*base, sig); d.Significant() {
 				res.changed, res.box = true, d.Box
 			}
 		}
 		if prev != nil {
-			res.stable = desktop.Diff(*prev, sig).Changed < desktop.WatchChangedMin
+			res.stable = !desktop.Diff(*prev, sig).Significant()
 		}
 		switch mode {
 		case "change":
@@ -669,6 +685,32 @@ func watchScreen(be desktop.Backend, mode string, limit time.Duration, base *des
 		prev = &sig
 		time.Sleep(watchPoll)
 	}
+}
+
+// watchIdleQuiet is how long the UI must go without accessibility events to
+// count as settled.
+const watchIdleQuiet = 300 * time.Millisecond
+
+// watchIdle waits for the UI to go quiet by its own signal (no screenshot
+// polling: Android limits screenshots to about three a second), then takes
+// one capture.
+func watchIdle(iw desktop.IdleWaiter, be desktop.Backend, limit time.Duration, base *desktop.Sig) (watchResult, error) {
+	start := time.Now()
+	idle, err := iw.WaitIdle(watchIdleQuiet, limit)
+	if err != nil {
+		return watchResult{}, err
+	}
+	img, info, sig, err := captureWithSig(be)
+	if err != nil {
+		return watchResult{}, err
+	}
+	res := watchResult{img: img, info: info, stable: idle, frames: 1, waited: time.Since(start)}
+	if base != nil {
+		if d := desktop.Diff(*base, sig); d.Significant() {
+			res.changed, res.box = true, d.Box
+		}
+	}
+	return res, nil
 }
 
 // attachPostActionShot adds a fresh screenshot to a successful action result
@@ -809,7 +851,71 @@ func (a *Agent) runDesktopAction(be desktop.Backend, frame *desktop.DesktopFrame
 			return desktop.Err("bad_request", "fleet: key required")
 		}
 		return be.Key(spec)
+	case "tap_element", "open_app":
+		pb, ok := be.(desktop.PhoneBackend)
+		if !ok {
+			return desktop.Err("unsupported_action", "fleet: "+action+" works only on Android (FleetBridge)")
+		}
+		if action == "open_app" {
+			return pb.OpenApp(strings.TrimSpace(desktop.AsString(body["package"])))
+		}
+		return pb.TapElement(elementQuery(body))
 	default:
 		return desktop.Err("unsupported_action", "fleet: unsupported action "+action)
 	}
+}
+
+func elementQuery(body map[string]any) desktop.ElementQuery {
+	return desktop.ElementQuery{
+		Ref:   strings.TrimSpace(desktop.AsString(body["ref"])),
+		Text:  strings.TrimSpace(desktop.AsString(body["text"])),
+		Desc:  strings.TrimSpace(desktop.AsString(body["desc"])),
+		ID:    strings.TrimSpace(desktop.AsString(body["id"])),
+		Index: desktop.AsInt(body["index"]),
+	}
+}
+
+// desktopUIBody lists the phone's on-screen elements. When the model has a
+// frame, each element also gets x,y in that frame's pixels so it can click
+// it; tap_element needs no coordinates at all.
+func (a *Agent) desktopUIBody(body map[string]any) map[string]any {
+	a.mu.Lock()
+	v, msg := a.desktopVerdict(desktopKindShot)
+	frame := a.lastFrame
+	be := a.desktopIO()
+	a.mu.Unlock()
+	if v != permitProceed {
+		if v == permitAsk {
+			// Same consent as a screenshot: the UI tree shows the screen.
+			return a.desktopScreenshotBody("", body)
+		}
+		return desktop.Fail("permit_off", msg)
+	}
+	pb, ok := be.(desktop.PhoneBackend)
+	if !ok {
+		return desktop.Fail("unsupported_action", "fleet: ui works only on Android (FleetBridge)")
+	}
+	tree, err := pb.UIElements(desktop.AsInt(body["limit"]))
+	if err != nil {
+		return desktop.MapErr(err)
+	}
+	nodes, _ := tree["nodes"].([]any)
+	for _, n := range nodes {
+		node, ok := n.(map[string]any)
+		if !ok || frame == nil {
+			continue
+		}
+		if x, y, ok := desktop.MapNativeToViewport(*frame, desktop.AsInt(node["cx"]), desktop.AsInt(node["cy"])); ok {
+			node["x"], node["y"] = x, y
+		}
+	}
+	out := desktop.OK()
+	out["package"] = tree["package"]
+	out["elements"] = nodes
+	if frame != nil {
+		out["frame_id"] = frame.ID
+	} else {
+		out["note"] = "no screenshot yet: x,y are omitted; use tap_element, or take a screenshot first"
+	}
+	return out
 }

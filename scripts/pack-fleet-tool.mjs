@@ -84,6 +84,7 @@ export function packFleetTool({ outFile = DEFAULT_OUT } = {}) {
       "file-transfer-cli.mjs",
       "file-transfer-contract.mjs",
       "file-transfer-rtc.mjs",
+      "port-forward.mjs",
       "plugin-peer-api.mjs",
       "plugin-peer-plugin.mjs",
       "plugin-peer-runtime.mjs",

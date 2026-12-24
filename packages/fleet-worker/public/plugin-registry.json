@@ -2,7 +2,7 @@
   "schema_version": 1,
   "source": {
     "repository": "https://github.com/TITOCHAN2023/fleet-plugins",
-    "commit": "ac2eceec91931ed47d78f22d92773fc8b2c23ac2"
+    "commit": "74b931dbadaa1c7be4fea00399b980a4667cedbf"
   },
   "plugins": [
     {
@@ -226,6 +226,86 @@
       "peer_protocols": [],
       "source_file": "plugins/fleet-sandbox.md",
       "body": "# Fleet Sandbox\n\n`fleet.sandbox` runs one command inside a native sandbox on the Fleet device.\nThe workspace stays on that machine. Hub authentication and the task ticket stay\non the existing Fleet path; this plugin does not receive Fleet or model\ncredentials.\n\nLinux uses Landlock, seccomp, and namespaces when the kernel provides them.\nWindows ships an AppContainer and Job Object build that has not been executed\non Windows. macOS uses the experimental Seatbelt launcher, without a signed\nApp Sandbox helper or Endpoint Security / Network Extension entitlement.\n\nThe device page lists workspaces and can configure, run, inspect, diff, export,\nor discard one workspace. Writes still follow the device permit.\n\nInstall it by asking an AI connected to Fleet Tool to call `install_plugin` with\n`plugin_id` set to `fleet.sandbox`. Software changes always require confirmation\non the target device.",
+      "platforms": [
+        {
+          "os": "darwin",
+          "arch": "amd64"
+        },
+        {
+          "os": "darwin",
+          "arch": "arm64"
+        },
+        {
+          "os": "linux",
+          "arch": "amd64"
+        },
+        {
+          "os": "linux",
+          "arch": "arm64"
+        },
+        {
+          "os": "windows",
+          "arch": "amd64"
+        },
+        {
+          "os": "windows",
+          "arch": "arm64"
+        }
+      ]
+    },
+    {
+      "schema_version": 1,
+      "id": "fleet.portforward",
+      "order": 40,
+      "name": "Fleet Port Forward",
+      "version": "0.1.0",
+      "publisher": "Fleet Official",
+      "license": "MIT",
+      "repository": "https://github.com/TITOCHAN2023/fleet-portforward-plugin",
+      "homepage": "https://github.com/TITOCHAN2023/fleet-portforward-plugin",
+      "categories": [
+        "Network",
+        "P2P",
+        "MCP"
+      ],
+      "description": {
+        "en": "Use a service that only listens on another device's 127.0.0.1, such as an MCP server, from a local loopback port.",
+        "zh": "通过本机回环端口使用另一台设备上只监听 127.0.0.1 的服务，例如 MCP 服务。"
+      },
+      "installable": true,
+      "runtime": "peer",
+      "actions": [
+        "listen",
+        "connect"
+      ],
+      "approval_actions": [
+        "listen",
+        "connect"
+      ],
+      "action_specs": {
+        "listen": {
+          "runtime": "peer",
+          "role": "source"
+        },
+        "connect": {
+          "runtime": "peer",
+          "role": "target"
+        }
+      },
+      "peer_protocols": [
+        {
+          "id": "fleet.portforward.v1",
+          "abi": "fleet.plugin.peer.v1",
+          "transport": "direct_ordered",
+          "approval": "both_once",
+          "roles": {
+            "source": "listen",
+            "target": "connect"
+          }
+        }
+      ],
+      "source_file": "plugins/fleet-portforward.md",
+      "body": "# Fleet Port Forward\n\n`fleet.portforward` forwards one local loopback TCP port to one loopback TCP\nport on another approved Fleet device, over the direct `fleet.plugin.peer.v1`\nchannel. Both ends use `127.0.0.1` only. The device that owns the port keeps the\nallow-list in the plugin's `data/config.json`; the default is port 53124 only.\n\nFleet core still authenticates the account and endpoints and applies each\ndevice's permit. There is no relay: without a direct path the forward fails.",
       "platforms": [
         {
           "os": "darwin",

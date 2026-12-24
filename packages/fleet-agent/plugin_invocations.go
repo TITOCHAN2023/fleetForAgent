@@ -5,7 +5,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"sort"
 	"time"
+
+	"github.com/TITOCHAN2023/fleetForAgent/internal/receipts"
+)
+
+// Replies kept in memory, not a limit on commands: older ones are read from the
+// receipt store.
+const (
+	maxInvocationReplies  = 512
+	trimInvocationReplies = 384
 )
 
 // A transport retry may attach another sink but must never run a command twice.
@@ -15,9 +25,11 @@ type pluginInvocationReceipt struct {
 	Done      chan struct{}
 	Envelope  Envelope
 	Expires   time.Time
+	Finished  time.Time
 	Completed bool
 	Retryable bool
 	Input     bool
+	Evicted   bool // executed, but the reply was dropped and no store holds it
 }
 
 func (a *Agent) claimPluginInvocation(corr string, req pluginRequest) (*pluginInvocationReceipt, bool, error) {
@@ -46,19 +58,15 @@ func (a *Agent) claimInvocation(corr, digest string, interrupted Envelope) (*plu
 		if receipt.Digest != digest {
 			return nil, false, errors.New("correlation reused with different input or caller")
 		}
+		if receipt.Evicted {
+			return nil, false, receipts.ErrReplyEvicted
+		}
 		if !receipt.Retryable {
 			return receipt, false, nil
 		}
 		delete(a.pluginInvocations, corr)
 	}
-	for id, r := range a.pluginInvocations {
-		if r.Completed && time.Now().After(r.Expires) {
-			delete(a.pluginInvocations, id)
-		}
-	}
-	if len(a.pluginInvocations) >= 512 {
-		return nil, false, errors.New("plugin invocation capacity reached")
-	}
+	a.trimInvocationsLocked(time.Now())
 	expires := time.Now().Add(time.Hour)
 	var replay Envelope
 	if a.invocationReceipts != nil {
@@ -75,7 +83,7 @@ func (a *Agent) claimInvocation(corr, digest string, interrupted Envelope) (*plu
 			}
 		}
 		if !claim.Execute {
-			receipt := &pluginInvocationReceipt{Digest: digest, Done: make(chan struct{}), Envelope: replay, Completed: true, Expires: expires}
+			receipt := &pluginInvocationReceipt{Digest: digest, Done: make(chan struct{}), Envelope: replay, Completed: true, Expires: expires, Finished: time.Now()}
 			close(receipt.Done)
 			a.pluginInvocations[corr] = receipt
 			return receipt, false, nil
@@ -84,6 +92,34 @@ func (a *Agent) claimInvocation(corr, digest string, interrupted Envelope) (*plu
 	receipt := &pluginInvocationReceipt{Digest: digest, Done: make(chan struct{}), Expires: time.Now().Add(time.Hour)}
 	a.pluginInvocations[corr] = receipt
 	return receipt, true, nil
+}
+
+// trimInvocationsLocked bounds the replies held in memory. Running commands are
+// never touched. Without a store, a stub keeps refusing a second execution.
+func (a *Agent) trimInvocationsLocked(now time.Time) {
+	var held []string
+	for id, r := range a.pluginInvocations {
+		if r.Completed && now.After(r.Expires) {
+			delete(a.pluginInvocations, id)
+		} else if r.Completed && !r.Evicted {
+			held = append(held, id)
+		}
+	}
+	if len(held) < maxInvocationReplies {
+		return
+	}
+	sort.Slice(held, func(i, j int) bool {
+		return a.pluginInvocations[held[i]].Finished.Before(a.pluginInvocations[held[j]].Finished)
+	})
+	for _, id := range held[:len(held)-trimInvocationReplies] {
+		r := a.pluginInvocations[id]
+		if a.invocationReceipts != nil || r.Retryable {
+			delete(a.pluginInvocations, id)
+			continue
+		}
+		// A new value: a waiting sink may still be reading the old envelope.
+		a.pluginInvocations[id] = &pluginInvocationReceipt{Digest: r.Digest, Done: r.Done, Expires: r.Expires, Finished: r.Finished, Completed: true, Evicted: true}
+	}
 }
 func (a *Agent) completePluginInvocation(corr string, env Envelope) Envelope {
 	return a.finishInvocation(corr, env, false)
@@ -118,6 +154,7 @@ func (a *Agent) finishInvocation(corr string, env Envelope, retryable bool) Enve
 	}
 	receipt.Envelope = env
 	receipt.Completed = true
+	receipt.Finished = time.Now()
 	receipt.Retryable = retryable
 	close(receipt.Done)
 	return env

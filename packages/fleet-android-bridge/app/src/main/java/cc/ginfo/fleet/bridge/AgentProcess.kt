@@ -115,7 +115,6 @@ object AgentProcess {
             }
             backoff = (backoff * 2).coerceAtMost(BACKOFF_MAX_MS)
         }
-        synchronized(lock) { process?.let { terminate(it) }; process = null }
     }
 
     /** Runs the agent until it exits; returns its exit code. */
@@ -157,6 +156,9 @@ object AgentProcess {
             pump(p, logFile(ctx))
             return p.waitFor()
         } finally {
+            // Only ever this run's own process: a newer supervisor may already
+            // have started the next one.
+            if (p.isAlive) p.destroyForcibly()
             synchronized(lock) { if (process === p) process = null }
         }
     }

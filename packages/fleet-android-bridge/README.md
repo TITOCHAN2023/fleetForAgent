@@ -5,6 +5,28 @@ Lightweight two-layer setup for connecting a non-root Android phone (e.g. Pixel 
 1. **Termux (`fleet` Go arm64 binary)**: Runs real bash (`run` / `live_shell` / `pane`), keeps a single WebSocket to Fleet Hub (`FLEET_DISABLE_RTC=1` recommended on cellular), and routes `desktop_screenshot` / `desktop_action` to `127.0.0.1:17980`.
 2. **`FleetBridge` APK (pure Kotlin, zero heavy dependencies)**: Exposes 8 authenticated loopback HTTP endpoints backed by Android 11+ `AccessibilityService.takeScreenshot()`, `dispatchGesture()`, `ACTION_SET_TEXT` (native CJK input), `rootInActiveWindow` UI tree, and `NotificationListenerService`.
 
+## Built-in agent (no Termux)
+
+The APK can carry the Go agent itself: `build-agent-lib.sh` cross-compiles it
+into `app/src/main/jniLibs/<abi>/libfleet.so` (Gradle runs it before every
+build; `build-apk.sh` too). In the app, fill in **Built-in Fleet agent** (hub
+URL, hub token, device name, permit) and tap **Save & Start Agent**. That is
+the whole setup: no Termux, no bridge-token copy step.
+
+- The agent runs as a child process of the bridge's foreground service,
+  restarted with backoff, and starts again after a reboot when enabled.
+  Output goes to `files/fleet/agent.log` (**Show Agent Log**).
+- The hub token is sealed with an Android Keystore key in the app's prefs; the
+  agent keeps its own copy in its config under the app's private storage.
+- Embedded mode (`FLEET_EMBEDDED=1`) turns self-update off (the binary lives in
+  the read-only APK: update the app instead) and makes the agent's loopback
+  settings API (`127.0.0.1:17890`) require a per-install Bearer token, since an
+  Android app cannot look up which app owns a loopback connection.
+- Shell commands run with the app's own sandbox and `/system/bin/sh` (toybox).
+  Use Termux instead when you need packages such as `git` or `python`.
+
+The Termux route below keeps working unchanged.
+
 ## Build
 
 ### 1. Cross-compile `fleet` for Termux (Android arm64)

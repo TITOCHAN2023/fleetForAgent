@@ -21,6 +21,7 @@ node index.mjs receive-file <source_device_id> /absolute/source.bin /absolute/lo
 node index.mjs transfer-file <source_device_id> /absolute/source.bin <target_device_id> /absolute/target/directory
 node index.mjs transfer-status <transfer_id>
 node index.mjs transfer-cancel <transfer_id>
+node index.mjs forward-port <device_id> <remote_port> [local_port]
 ```
 
 Cursor / MCP: run `npx -y https://fleet.ginfo.cc/fleet-tool.tgz` with those two env vars, no extra args. `--dev` sets `FLEET_DEV=1` (same as the env) and still starts MCP if there are no other args.

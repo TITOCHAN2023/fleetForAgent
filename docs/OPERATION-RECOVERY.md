@@ -43,7 +43,7 @@ stateDiagram-v2
 - 回执按 Token 代际与操作端身份隔离。重置 Token 的签名、断开连接及认证失败规则不变；旧会话文件不能搭配新 Token 使用。
 - 同一设备进程仍在时，回查完整的现存 pane 结果。设备进程重启后，已完成操作可返回退出码，但必须标记 `output_unavailable`，不能把没有输出冒充完整结果。
 - 重启前只有意图、没有完成回执的操作返回 `unknown`。它可能执行过，也可能没执行；**绝不自动重跑**。
-- 设备回执最多 4096 条，不偷偷过期删除幂等证据。存储损坏、不可写或已满时，拒绝启动新的恢复模式操作；普通旧模式命令不受此限制。清理/归档已核验回执会结束对应编号的防重复保证，必须由用户明确决定。
+- 设备回执没有数量上限（每条占一个小文件），不偷偷过期删除幂等证据。存储损坏或不可写时，拒绝启动新的恢复模式操作；普通旧模式命令不受此限制。清理/归档已核验回执会结束对应编号的防重复保证，必须由用户明确决定。
 - 会话文件只写设备、操作编号、请求编号和 cwd 元数据，不写凭据或业务输出。私有文件原子替换；文件锁禁止两个 MCP 同时使用同一会话文件。硬崩溃留下 `.lock` 时，必须先核实原进程已退出，才能手工移除该精确锁文件。Windows 依赖用户目录 ACL，应把记录放在自己的私有目录。
 - Hub 缓存过期或重启后，可用原请求编号和同一操作端身份验证 `corr`，只重建查询路由，仍不下发命令。
 - 这不是对任意 shell 的“恰好执行一次”承诺。断电后的文件系统持久性、外部副作用是否提交、杀死的子进程与插件内部恢复均不在这个保证内。
@@ -68,7 +68,7 @@ Recovery-capable devices advertise `operation_recovery_v1`. In checkpoint mode t
 
 Device receipts contain hashes, state, exit code and timestamps, not tokens, raw commands, output or environment variables. They are isolated by credential generation and operator. Token-reset revocation and local execution policy are unchanged. Hub cache expiry can rebuild a query route from the original request ID without sending a run.
 
-While the device process survives, results are queried from its actual pane. After device restart a completed receipt can report its exit code with `output_unavailable`; an unfinished intent is `unknown` and requires inspection, never an automatic retry. The bounded store refuses new recovery-mode work at 4096 receipts rather than silently deleting deduplication evidence. User-approved receipt removal ends the corresponding deduplication guarantee.
+While the device process survives, results are queried from its actual pane. After device restart a completed receipt can report its exit code with `output_unavailable`; an unfinished intent is `unknown` and requires inspection, never an automatic retry. The number of receipts is not limited (one small file each), and deduplication evidence is never silently deleted. A damaged or unwritable store refuses new recovery-mode work. User-approved receipt removal ends the corresponding deduplication guarantee.
 
 This does not promise exactly-once arbitrary shell side effects or power-loss durability. It does not restore dead processes, environment variables, plugin internals or external database transactions. Tests use disposable containers for real child processes, never production devices.
 

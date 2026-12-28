@@ -173,6 +173,14 @@ test("a machine token cannot take over another machine", async () => {
     assert.equal(((await stolen.json()) as Json).code, "DEVICE_BOUND");
   }
   assert.equal(hub.state.value<Json>("d:nas")?.kid, a.id);
+  const refused = async () => {
+    const response = await hub.fleetCall(`/device-tokens?user=${USER}`);
+    const { tokens } = (await response.json()) as { tokens: Json[] };
+    return tokens.find((item) => item.id === b.id)?.refused;
+  };
+  assert.equal(await refused(), "nas", "the owner can see which machine was refused");
+  assert.equal((await hub.claim("pi", b.id)).status, 200);
+  assert.equal(await refused(), "", "a successful connection clears it");
 
   // Rows written before this feature carry no key and stay protected.
   await hub.state.storage.put("d:old", { id: "old", userId: USER, online: false });

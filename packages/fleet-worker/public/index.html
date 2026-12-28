@@ -271,7 +271,7 @@
           anatomyIat: "签发时间", anatomySig: "签名",
           anatomyRsa: "RSA-2048 PSS。机器侧 Sandbox 发送 Fleet-OAEP；远程 MCP 配置使用 Bearer。",
           promptCancel: "取消", promptContinue: "重置", promptClose: "完成",
-          toolHint: "FLEET_URL 用本站，FLEET_TOKEN 用这把钥匙。",
+          toolHint: "FLEET_URL 用本站，FLEET_TOKEN 用这把主 token。",
           mcpTitle: "把 Fleet 接入 AI 客户端",
           mcpBody: "三种配置同级：本地 stdio、推荐的远程 Streamable HTTP，以及兼容旧客户端的经典 SSE。它们都会接入同一个 Fleet 中枢。",
           mcpStdioConfig: "本地 stdio · npx（Cursor / Claude Desktop）",
@@ -297,11 +297,12 @@
           machineNeedsToken: "先在上面生成机器 token，命令里就会自动填好。现在的命令只安装，不启动 Fleet。",
           machineNone: "还没有机器 token。", machineAdd: "新增机器 token", machineNoLabel: "未命名",
           machineCreated: "建立", machineUsed: "最近连接", machineUnused: "未使用", machineExpires: "到期",
+          machineRefused: "连接被拒绝：它还绑定着另一把 token。请重新生成一把，并在“用于已有机器”选中它。",
           machineRevoke: "撤销", machineRevoking: "正在撤销并断开机器…", machineRetry: "重试断开", machineRevokeAll: "全部撤销",
           machineRevokeTitle: "撤销这把机器 token？", machineRevokeAllTitle: "撤销全部机器 token？",
           machineRevokeBody: "使用它的机器会立刻断开，要换新的 token 才能再连上。其他机器和 AI 客户端不受影响。",
           machineRevokeAllBody: "所有使用机器 token 的机器会立刻断开。使用主 token 的机器和 AI 客户端不受影响。",
-          empty: "还没有机器。安装 Fleet Sandbox 插件，填中枢地址和 token，连接后会显示在这里。",
+          empty: "还没有机器。安装 Fleet Sandbox 插件，填中枢地址和机器 token，连接后会显示在这里。",
           online: "在线", offline: "离线", agentVersion: "Sandbox",
           setAlias: "设置别名", editAlias: "修改别名", aliasTitle: "机器别名", aliasLabel: "别名",
           aliasPlaceholder: "例如：新加坡 128GB", aliasHint: "同一账号内需要唯一。支持中文和空格；留空保存等同于清除。",
@@ -359,7 +360,7 @@
           anatomyIat: "Issued", anatomySig: "Signature",
           anatomyRsa: "RSA-2048 PSS. Machine-side Sandbox uses Fleet-OAEP; remote MCP configuration uses Bearer.",
           promptCancel: "Cancel", promptContinue: "Reset", promptClose: "Done",
-          toolHint: "FLEET_URL is this origin. FLEET_TOKEN is this key.",
+          toolHint: "FLEET_URL is this origin. FLEET_TOKEN is this main token.",
           mcpTitle: "Connect Fleet to your AI client",
           mcpBody: "Three peer options connect to the same Fleet hub: local stdio, recommended remote Streamable HTTP, and classic SSE for legacy clients.",
           mcpStdioConfig: "Local stdio · npx (Cursor / Claude Desktop)",
@@ -385,11 +386,12 @@
           machineNeedsToken: "Create a machine token above and it is filled in for you. As shown, the command installs without starting Fleet.",
           machineNone: "No machine tokens yet.", machineAdd: "Add a machine token", machineNoLabel: "Unnamed",
           machineCreated: "Created", machineUsed: "Last connected", machineUnused: "Never used", machineExpires: "Expires",
+          machineRefused: "was refused: it is bound to another token. Create a new token with this machine selected under Use for.",
           machineRevoke: "Revoke", machineRevoking: "Revoking and disconnecting…", machineRetry: "Retry disconnect", machineRevokeAll: "Revoke all",
           machineRevokeTitle: "Revoke this machine token?", machineRevokeAllTitle: "Revoke all machine tokens?",
           machineRevokeBody: "Machines using it disconnect now and need a new token to come back. Other machines and AI clients are not affected.",
           machineRevokeAllBody: "Every machine that uses a machine token disconnects now. Machines on the main token and AI clients are not affected.",
-          empty: "No machines yet. Install the Fleet Sandbox plugin, set this origin and token, and connect.",
+          empty: "No machines yet. Install the Fleet Sandbox plugin, set this origin and a machine token, and connect.",
           online: "online", offline: "offline", agentVersion: "Sandbox",
           setAlias: "Set alias", editAlias: "Edit alias", aliasTitle: "Machine alias", aliasLabel: "Alias",
           aliasPlaceholder: "For example: Singapore 128GB", aliasHint: "Must be unique in this account. Spaces are allowed; saving an empty value clears it.",
@@ -599,8 +601,14 @@
       async function go(path) {
         if (location.pathname + location.hash !== path) history.pushState({}, "", path);
         syncRoute();
-        await Promise.all([loadBlog(), loadPluginRegistry()]);
+        await Promise.all([loadBlog(), loadPluginRegistry(), refreshMachineTokens()]);
         render();
+      }
+      /** A machine may have connected since the page was loaded. */
+      async function refreshMachineTokens() {
+        if (!signedIn() || state.tab !== "settings" || !["install", "credentials"].includes(state.setupPanel)) return;
+        state.machineError = "";
+        await Promise.all([loadMachineTokens(), loadComputers()]).catch((e) => { state.machineError = e.message; });
       }
       function syncRoute() {
         const route = location.hash.slice(1);
@@ -925,7 +933,8 @@
           return `<div class="machine-token">
             <div><strong>${esc(item.label || t("machineNoLabel"))}</strong> <span class="subtle" style="font-family:var(--mono)">${esc(item.prefix)}…</span>
               <p class="subtle" style="margin:4px 0 0">${esc(facts.join(" · "))}</p>
-              ${machines ? `<p class="muted" style="margin:4px 0 0">${esc(machines)}</p>` : ""}</div>
+              ${machines ? `<p class="muted" style="margin:4px 0 0">${esc(machines)}</p>` : ""}
+              ${item.refused ? `<p class="warn" style="margin:4px 0 0">${esc(item.refused)} ${t("machineRefused")}</p>` : ""}</div>
             <button class="btn danger" type="button" data-machine-revoke="${esc(item.id)}">${t(item.revoking ? "machineRetry" : "machineRevoke")}</button>
           </div>`;
         }).join("");

@@ -1847,12 +1847,7 @@ export class FleetDO implements DurableObject {
     const devices = await listCatalogDevices<DeviceRow>(this.ctx.storage, userId);
     const tokens = (await this.deviceTokens(userId))
       .filter((row) => row.revokedAt || deviceTokenLive(row, user.kid))
-      .map((row) =>
-        publicDeviceToken(
-          row,
-          devices.filter((device) => device.kid === row.kid),
-        ),
-      );
+      .map((row) => publicDeviceToken(row, devices));
     return json({ tokens, limit: DEVICE_TOKEN_LIMIT });
   }
 
@@ -1986,13 +1981,22 @@ export class FleetDO implements DurableObject {
       }
       const { token } = actor;
       if (token && !(await this.mayBindDevice(txn, row.id, token))) {
+        // The agent keeps retrying, so write only what is new.
+        if (token.refusedDevice !== row.id) {
+          await txn.put(deviceTokenKey(kid), { ...token, refusedDevice: row.id });
+        }
         return { ok: false as const, status: 409, error: DEVICE_BOUND, code: DEVICE_BOUND_CODE };
       }
       const written = await this.writeDevice(txn, { ...row, kid });
       if (written.ok && token) {
         // One use, so a machine later moved elsewhere cannot be taken back.
         const replaceDevices = token.replaceDevices.filter((id) => id !== row.id);
-        await txn.put(deviceTokenKey(kid), { ...token, replaceDevices, lastUsedAt: Date.now() });
+        await txn.put(deviceTokenKey(kid), {
+          ...token,
+          replaceDevices,
+          refusedDevice: undefined,
+          lastUsedAt: Date.now(),
+        });
       }
       return written;
     });

@@ -85,7 +85,8 @@ export function parseDeviceTokenRequest(body, now = Date.now()) {
   };
 }
 
-export function publicDeviceToken(row, devices = []) {
+export function publicDeviceToken(row, accountDevices = []) {
+  const refused = accountDevices.find((device) => device.id === row.refusedDevice);
   return {
     id: row.kid,
     label: row.label,
@@ -95,11 +96,15 @@ export function publicDeviceToken(row, devices = []) {
     lastUsedAt: row.lastUsedAt,
     // A failed disconnect leaves the dead key listed so it can be retried.
     revoking: Boolean(row.revokedAt),
-    devices: devices.map((device) => ({
-      id: device.id,
-      alias: device.alias ?? "",
-      name: device.name ?? "",
-      online: Boolean(device.online),
-    })),
+    // Released agents only log "409", so the owner has to see the reason here.
+    refused: refused ? refused.alias || refused.name || refused.id : "",
+    devices: accountDevices
+      .filter((device) => device.kid === row.kid)
+      .map((device) => ({
+        id: device.id,
+        alias: device.alias ?? "",
+        name: device.name ?? "",
+        online: Boolean(device.online),
+      })),
   };
 }

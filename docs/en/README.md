@@ -7,11 +7,11 @@ Fleet lets an AI client use your own computers. The **Fleet Sandbox plugin** run
 ## Get connected
 
 1. Use the [hosted Hub](https://fleet.ginfo.cc) or [self-host](deploy.md).
-2. Generate a token in hosted Settings, then install Sandbox on each target computer with that Hub origin and token. Start with local `ask` permission.
+2. Generate a token in hosted Settings, then install Sandbox on each target computer with that Hub origin and a machine token. Start with local `ask` permission.
 3. Import Streamable HTTP, classic SSE or stdio MCP configuration from Settings into your AI client.
 4. List machines, select an ID or unique alias, then run a harmless command. Continue a running task with `wait` or `get_result`; use `recover_session` after interruptions before deciding whether a retry is safe.
 
-The public Hub uses per-account `flt_1` tokens. The [single-user Node Hub](../../packages/fleet-hub/README.md) uses its own `SELF_HOST_TOKEN`. A reachable LAN works for self-hosting; loopback addresses refer to the current computer only.
+The public Hub uses one main `flt_1` token per account, plus derived machine tokens that can only connect a Sandbox. The [single-user Node Hub](../../packages/fleet-hub/README.md) uses its own `SELF_HOST_TOKEN`. A reachable LAN works for self-hosting; loopback addresses refer to the current computer only.
 
 ## Current boundaries
 

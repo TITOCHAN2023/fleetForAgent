@@ -37,7 +37,7 @@ https://github.com/TITOCHAN2023/fleetForAgent/releases/latest
 
 1. 打开 [https://fleet.ginfo.cc](https://fleet.ginfo.cc)，登录。
 2. 设置页生成 Hub token（只显示一次明文；可随时重置，旧钥匙立刻作废）。
-3. 每台电脑装 Agent，中枢地址填**这个网站的 origin**（`https://fleet.ginfo.cc`），再贴 token。
+3. 每台电脑装 Agent，中枢地址填**这个网站的 origin**（`https://fleet.ginfo.cc`），再贴设置页“安装 Sandbox”里生成的机器 token。它只能连接机器，不能用来控制机器。
 4. 操作端：
 
 ```bash

@@ -7,11 +7,11 @@ Fleet 让 AI 使用你已有的电脑。**Fleet Sandbox 插件**安装在机器�
 ## 连接第一台机器
 
 1. 选择[公共 Hub](https://fleet.ginfo.cc)或[自己部署](deploy.md)。
-2. 公共 Hub 在设置页生成 Token。给目标机器安装 Sandbox 插件，填相同的中枢地址和 Token，从需要本机确认的 `ask` 权限开始。
+2. 公共 Hub 在设置页生成 Token。给目标机器安装 Sandbox 插件，填相同的中枢地址和机器 token，从需要本机确认的 `ask` 权限开始。
 3. 在设置页复制 Streamable HTTP、经典 SSE 或 stdio MCP 配置，导入 AI 客户端。
 4. 列出机器，按设备 ID 或唯一别名选中一台，执行无副作用的测试命令。任务运行中用 `wait` 或 `get_result` 继续查看；断线后先用 `recover_session` 回查，结果不明时不要直接重跑。
 
-公共 Hub 使用每个账号独立的 `flt_1` Token。[个人 Node Hub](../../packages/fleet-hub/README.md)使用自己的 `SELF_HOST_TOKEN`。自托管可以放在互通的内网，环回地址只能指向当前电脑。
+公共 Hub 每个账号有一把主 `flt_1` Token，并可派生只能连接 Sandbox 的机器 token。[个人 Node Hub](../../packages/fleet-hub/README.md)使用自己的 `SELF_HOST_TOKEN`。自托管可以放在互通的内网，环回地址只能指向当前电脑。
 
 ## 目前的能力边界
 

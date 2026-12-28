@@ -536,7 +536,7 @@ function waitMsSchema({ defaultMs, role }) {
 // Mirrors fleet-agent desktop.go desktopBatchMax / desktopBatchDeadline.
 export const DESKTOP_BATCH_MAX = 40;
 const DESKTOP_BATCH_SECONDS = 65;
-const DESKTOP_ACTION_KEYS = ["x", "y", "x2", "y2", "text", "key", "keys", "scroll_x", "scroll_y", "duration_ms", "frame_id", "motion", "settle_ms", "max_width", "max_height"];
+const DESKTOP_ACTION_KEYS = ["x", "y", "x2", "y2", "text", "key", "keys", "scroll_x", "scroll_y", "duration_ms", "frame_id", "motion", "settle_ms", "max_width", "max_height", "desc", "id", "index", "ref", "package", "limit"];
 const DESKTOP_BATCH_KEYS = ["motion", "frame_id", "settle_ms", "max_width", "max_height"];
 
 /** The keys of args that are set (not null/undefined). */
@@ -689,26 +689,32 @@ export function buildTools() {
     {
       name: "desktop_action",
       description:
-        "HID on the primary display. Returns a post-action screenshot by default. If code is interrupted_by_user, a person is using the machine: wait at least retry_after_ms, take a new screenshot and re-plan, never fight for the cursor. x,y required for click/move/drag/scroll/confirm (pixels of the last screenshot, top-left origin, not native). left_click_drag also needs x2,y2. Actions: screenshot, left_click, right_click, double_click, middle_click, mouse_move, left_click_drag, scroll, type, key, wait, confirm. Use confirm for a risky click (close/delete/pay/send): it moves to x,y and holds a duration_ms countdown; a person at the machine cancels it by moving the mouse. The result has confirmed:true if it clicked, or confirmed:false status:vetoed if a person cancelled: then never retry it automatically, ask the user. veto_available:false means takeover is off on that machine, so nobody could cancel. Optional frame_id from the screenshot. Requires computer_use. Not the pane tool type. Optional device_id after set_computer.",
+        "HID on the primary display. Returns a post-action screenshot by default. If code is interrupted_by_user, a person is using the machine: wait at least retry_after_ms, take a new screenshot and re-plan, never fight for the cursor. x,y required for click/move/drag/scroll/confirm (pixels of the last screenshot, top-left origin, not native). left_click_drag also needs x2,y2. Actions: screenshot, left_click, right_click, double_click, middle_click, mouse_move, left_click_drag, scroll, type, key, wait, confirm. Use confirm for a risky click (close/delete/pay/send): it moves to x,y and holds a duration_ms countdown; a person at the machine cancels it by moving the mouse. The result has confirmed:true if it clicked, or confirmed:false status:vetoed if a person cancelled: then never retry it automatically, ask the user. veto_available:false means takeover is off on that machine, so nobody could cancel. Optional frame_id from the screenshot. Requires computer_use. Not the pane tool type. Optional device_id after set_computer. Phones (Android, cap phone_use) add: ui lists on-screen elements (ref, text, desc, id, x,y in the last screenshot's pixels); tap_element taps one by ref (from the latest ui) or by text/desc/id, with no coordinates — prefer it to pixel taps. A ref is checked again before the tap: code stale_target means the element moved, changed or a newer ui replaced the listing, so call ui again, never fall back to its old x,y; open_app starts an app by package. On a phone, key supports only back, home, recents, notifications, enter (no shortcuts); type replaces the focused field's text; right_click is a long press; there is no human-takeover detection, so use confirm (it shows an on-screen Cancel button) before risky taps.",
       inputSchema: {
         type: "object",
         properties: {
           device_id: deviceId,
           action: {
             type: "string",
-            description: "screenshot | left_click | right_click | double_click | middle_click | mouse_move | left_click_drag | scroll | type | key | wait | confirm",
+            description: "screenshot | left_click | right_click | double_click | middle_click | mouse_move | left_click_drag | scroll | type | key | wait | confirm | ui | tap_element | open_app (last three: phones only)",
           },
           x: { type: "number" },
           y: { type: "number" },
           x2: { type: "number" },
           y2: { type: "number" },
-          text: { type: "string" },
+          text: { type: "string", description: "type: text to enter. tap_element: match the element's text (substring, case-insensitive; exact wins)." },
           key: { type: "string" },
           keys: { description: "Named keys array, same as key joined with +" },
           scroll_x: { type: "number" },
           scroll_y: { type: "number" },
           duration_ms: { type: "number", description: "For wait: how long to pause. For confirm: the veto countdown window (default 1500, max 15000)." },
           frame_id: { type: "string" },
+          desc: { type: "string", description: "tap_element: match the element's content description." },
+          id: { type: "string", description: "tap_element: match the element's view id (e.g. send_button)." },
+          index: { type: "number", description: "tap_element: 1-based pick when several elements match; omit to require a unique match." },
+          ref: { type: "string", description: "tap_element: an element's ref from the latest ui call (e.g. u3.12); text/desc/id are then ignored." },
+          package: { type: "string", description: "open_app: Android package name, e.g. com.android.settings." },
+          limit: { type: "number", description: "ui: max elements (10-400, default 180)." },
           return_screenshot: { type: "boolean", description: "Default true: after the action, wait for the screen to settle and return a fresh screenshot (same fields as desktop_screenshot, with a new frame_id) in this result. No separate desktop_screenshot call needed. Extra result fields: settled_ms (time actually waited), screen_changed (differs from the frame you last saw), screen_stable, changed_box ([x0,y0,x1,y1] as 0-1 fractions of the screen, not pixels). unchanged:true means the image is byte-identical to the last one and is not resent. If screenshot_error is set, call desktop_screenshot." },
           settle_ms: { type: "number", description: "Longest wait for the screen to settle before the post-action screenshot (returns early once it stops changing). Default 1500, max 10000." },
           motion: { type: "string", description: "Pointer animation: fast (default, ~0.2s click), instant (no animation), human (slow visible path, for people watching)." },

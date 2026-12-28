@@ -183,6 +183,8 @@ const BATCH_KEYS = ["actions", "motion", "settle_ms", "frame_id", ...SHOT_KEYS];
 const ACTION_KEYS = [
   "action", "x", "y", "x2", "y2", "text", "key", "keys", "scroll_x", "scroll_y", "duration_ms", "frame_id",
   "motion", "return_screenshot", "settle_ms", ...SHOT_KEYS,
+  // phone (Android FleetBridge): tap_element / open_app / ui
+  "desc", "id", "index", "ref", "package", "limit",
 ];
 
 /** The agent envelope (type + allow-listed body) for a /v1/desktop_* request. */

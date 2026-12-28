@@ -68,9 +68,13 @@ test("login and authenticated reads return 403 when the row is banned", () => {
 
   const worker = read("src/index.ts");
   const oauth = read("src/oauth.ts");
+  // Token checks share one lookup, which reports the ban to its callers.
+  for (const marker of ["async challenge(", "async resolveWrap(", "async resolveBearer("]) {
+    assert.match(sliceFrom(worker, marker), /if \(!actor\.ok\) return refuseKey\(actor\)/);
+  }
+  assert.match(sliceFrom(worker, "function refuseKey("), /json\(\{ error: refusal\.error \}, 403\)/);
   for (const marker of [
-    "async challenge(",
-    "async resolveWrap(",
+    "async principal(",
     "async oauthUser(",
     "async login(",
     "async issueSession(",

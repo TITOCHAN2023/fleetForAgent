@@ -67,7 +67,12 @@ export interface MintedTokenV1 {
   aud: string;
   iat: number;
 }
-export function mintTokenV1(opts?: { aud?: string; now?: () => number }): Promise<MintedTokenV1>;
+export function mintTokenV1(opts?: {
+  aud?: string;
+  now?: () => number;
+  /** Prepended to the key id. */
+  kidPrefix?: string;
+}): Promise<MintedTokenV1>;
 
 export interface VerifiedTokenV1 {
   v: 1;

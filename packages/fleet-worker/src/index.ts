@@ -83,6 +83,23 @@ import {
   isMcpSessionExpired,
 } from "./mcp-sse.mjs";
 import {
+  DEVICE_BOUND,
+  DEVICE_BOUND_CODE,
+  DEVICE_TOKEN_CODE,
+  DEVICE_TOKEN_DENIED,
+  DEVICE_TOKEN_EXPIRY_PREFIX,
+  DEVICE_TOKEN_KID_PREFIX,
+  DEVICE_TOKEN_LIMIT,
+  deviceTokenExpiryAt,
+  deviceTokenExpiryKey,
+  deviceTokenIndexKey,
+  deviceTokenKey,
+  deviceTokenLive,
+  parseDeviceTokenRequest,
+  publicDeviceToken,
+  type DeviceTokenRow,
+} from "./device-tokens.mjs";
+import {
   isPluginArtifactPath,
   serveOfficialPluginArtifact,
   withPluginArtifactMirrors,
@@ -509,6 +526,8 @@ type DeviceRow = {
   permit?: "off" | "ask" | "allow";
   /** Internal socket generation. Never returned by list_computers. */
   connectionId?: string;
+  /** Key the machine last connected with. Internal, like connectionId. */
+  kid?: string;
 };
 
 type WsAttachment = {
@@ -523,7 +542,18 @@ type WsAttachment = {
   connectionId?: string;
 };
 
-type Actor = { id: string; email?: string; kid?: string; banned?: boolean };
+/** "device" keys may connect a machine and nothing else. */
+type TokenRole = "owner" | "device";
+
+type Actor = { id: string; email?: string; kid?: string; role?: TokenRole; banned?: boolean };
+
+type TokenKey = { kid: string; pub?: string; priv: string; tokenHash: string };
+
+type Principal =
+  | { ok: true; user: UserRow; role: TokenRole; key: TokenKey; token?: DeviceTokenRow }
+  | KeyRefusal;
+
+type KeyRefusal = { ok: false; status: number; error: string };
 
 type UserRow = {
   id: string;
@@ -559,11 +589,19 @@ type RevocationNotice = {
   kid: string;
   statement: SignedFleetStatement;
 };
+type Revocation = RevocationNotice & {
+  /** Derived keys that die with this one. Each socket needs a notice signed by its own key. */
+  derived?: RevocationNotice[];
+  /** Leave sockets that use another key connected. */
+  only?: boolean;
+};
 
 type RtcSignalRow = {
   sid: string;
   userId: string;
   kid: string;
+  /** Key of the answering machine, which may be a derived one. */
+  deviceKid?: string;
   deviceId: string;
   operatorId: string;
   offer: string;
@@ -709,6 +747,13 @@ export default {
       );
     }
 
+    if (
+      url.pathname === DEVICE_TOKENS_PATH ||
+      url.pathname.startsWith(`${DEVICE_TOKENS_PATH}/`)
+    ) {
+      return handleDeviceTokens(request, env, fleet);
+    }
+
     if (url.pathname === "/v1/ops/overview" && request.method === "GET") {
       return dispatchOps(request, env, fleet, "/v1/ops/overview");
     }
@@ -717,7 +762,7 @@ export default {
     }
 
     if (url.pathname === "/v1/device") {
-      const resolved = await resolveActor(request, fleet);
+      const resolved = await resolveActor(request, fleet, { allowDevice: true });
       if (!resolved.actor) return deny(resolved);
       const actor = resolved.actor;
       if (!actor.kid) {
@@ -768,12 +813,65 @@ export default {
       return stub.fetch(new Request(request, { headers, ...(body ? { body } : {}) }));
     }
 
+    // A machine installs its own plugins, so this read is open to its token.
+    if (request.method === "GET" && isPluginArtifactPath(url.pathname)) {
+      const resolved = await resolveActor(request, fleet, { allowDevice: true });
+      if (!resolved.actor) return deny(resolved);
+      return serveOfficialPluginArtifact(request);
+    }
+
     const resolved = await resolveActor(request, fleet);
     if (!resolved.actor) return deny(resolved);
     const response = await handleAuthorizedOperatorRequest(request, env, fleet, resolved.actor);
     return response ?? json({ error: "not found" }, 404);
   },
 };
+
+const DEVICE_TOKENS_PATH = "/v1/hub_tokens/device";
+
+/** List, derive and revoke machine tokens. */
+async function handleDeviceTokens(
+  request: Request,
+  env: Env,
+  fleet: DurableObjectStub,
+): Promise<Response> {
+  const resolved = await resolveActor(request, fleet);
+  if (!resolved.actor) return deny(resolved);
+  const user = encodeURIComponent(resolved.actor.id);
+  const kid = new URL(request.url).pathname.slice(DEVICE_TOKENS_PATH.length + 1);
+
+  if (request.method === "GET" && !kid) {
+    return fleet.fetch(new Request(`https://fleet/device-tokens?user=${user}`));
+  }
+  if (request.method === "POST" && !kid) {
+    // Only a person on the website derives tokens. Agents hold the main token.
+    if (resolved.actor.kid) {
+      return json({ error: "create machine tokens from the signed-in website" }, 403);
+    }
+    let body: string;
+    try {
+      body = await readBoundedText(request);
+    } catch (error) {
+      if (error instanceof BodyLimitError) return json({ error: error.message }, error.status);
+      throw error;
+    }
+    const aud = encodeURIComponent(configuredOrigin(env));
+    return fleet.fetch(
+      new Request(`https://fleet/device-token-issue?user=${user}&aud=${aud}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: body || "{}",
+      }),
+    );
+  }
+  if (request.method === "DELETE") {
+    const query = kid ? `&kid=${encodeURIComponent(kid)}` : "";
+    return fleet.fetch(
+      new Request(`https://fleet/device-token-revoke?user=${user}${query}`, { method: "POST" }),
+    );
+  }
+  return json({ error: "method not allowed" }, 405);
+}
 
 async function handleAuthorizedOperatorRequest(
   request: Request,
@@ -1208,6 +1306,7 @@ async function handlePeerSessionOperatorRequest(
       );
     }
     const prepared: Array<Record<string, unknown>> = [];
+    const endpointKids: Record<string, string> = {};
     for (const spec of [sourceSpec, targetSpec]) {
       const endpoint = spec.endpoint;
       if (endpoint.kind === "tool" && endpoint.id !== operatorId) {
@@ -1233,6 +1332,7 @@ async function handlePeerSessionOperatorRequest(
           409,
         );
       }
+      if (row.kid) endpointKids[spec === sourceSpec ? "source" : "target"] = row.kid;
       prepared.push({ ...endpoint, id: row.id, name: row.alias || row.name || row.id });
     }
     payload = {
@@ -1245,6 +1345,7 @@ async function handlePeerSessionOperatorRequest(
       initiator,
       source: prepared[0],
       target: prepared[1],
+      endpoint_kids: endpointKids,
     };
   } else {
     sessionId = String(body.session_id ?? "");
@@ -1294,7 +1395,7 @@ export class RevocationDO implements DurableObject {
     }
     const body = (await request.json().catch(() => ({}))) as {
       devices?: unknown;
-      revocation?: RevocationNotice | null;
+      revocation?: Revocation | null;
       job?: unknown;
       node?: unknown;
     };
@@ -1357,6 +1458,33 @@ export class RevocationDO implements DurableObject {
       ? json({ error: `revocation subtree failed for ${failures} branch(es)` }, 500)
       : json({ ok: true, count: devices.length });
   }
+}
+
+const DEVICE_TOKEN_SWEEP_RETRY_MS = 60_000;
+
+async function authRevokedNotice(kid: string, priv: string): Promise<RevocationNotice> {
+  const statement = await signFleetStatement({
+    privatePkcs8B64: priv,
+    statement: { v: 1, kind: "auth_revoked", kid, at: Date.now(), reason: "token_reset" },
+  });
+  return { kid, statement };
+}
+
+const KEY_REVOKED: KeyRefusal = {
+  ok: false,
+  status: 401,
+  error: "Hub token was reset or revoked",
+};
+
+/** Agents stop retrying a dead key on HIGH_SEC, but not on a ban. */
+function refuseKey(refusal: KeyRefusal): Response {
+  return refusal.status === 403
+    ? json({ error: refusal.error }, 403)
+    : highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
+}
+
+function deviceTokenNotice(row: DeviceTokenRow): Promise<RevocationNotice> {
+  return authRevokedNotice(row.kid, row.priv);
 }
 
 export class FleetDO implements DurableObject {
@@ -1580,6 +1708,24 @@ export class FleetDO implements DurableObject {
         createdAt: user.tokenAt ?? 0,
       });
     }
+    if (url.pathname === "/device-tokens") {
+      return this.listDeviceTokens(url.searchParams.get("user") ?? "");
+    }
+    if (url.pathname === "/device-token-issue" && request.method === "POST") {
+      const body = await request.json().catch(() => null);
+      if (!body) return json({ error: "invalid json" }, 400);
+      return this.issueDeviceToken(
+        url.searchParams.get("user") ?? "",
+        url.searchParams.get("aud") ?? "",
+        body,
+      );
+    }
+    if (url.pathname === "/device-token-revoke" && request.method === "POST") {
+      return this.revokeDeviceTokens(
+        url.searchParams.get("user") ?? "",
+        url.searchParams.get("kid"),
+      );
+    }
     if (url.pathname === "/ops-catalog") {
       return json({ users: await this.listOpsUsers(), devices: await this.listOpsDevices() });
     }
@@ -1601,12 +1747,15 @@ export class FleetDO implements DurableObject {
         const banned = rejectIfBanned(user);
         if (banned) return json({ error: banned.error }, banned.status);
         const revocation = await this.beginTokenRevocation(user);
+        const derived = await this.deviceTokens(user.id);
+        if (revocation) revocation.derived = await Promise.all(derived.map(deviceTokenNotice));
         // A live RTC channel bypasses the hub data path, so revocation is not
         // complete until every device DO has closed its control socket. Keep the
         // old signing key for a retry if a kick fails; the revoked marker already
         // prevents all new authentication with it.
         await this.kickUserDevices(user.id, revocation);
         await this.revokeToken(user);
+        await this.forgetDeviceTokens(user.id, derived);
         const minted = await mintTokenV1({ aud });
         user.tokenHash = minted.hash;
         user.tokenPrefix = minted.prefix;
@@ -1663,8 +1812,165 @@ export class FleetDO implements DurableObject {
     const next = Math.min(
       migration.pending ? now + 1 : migration.nextReconcileAt,
       nextExpiry || Number.POSITIVE_INFINITY,
+      await this.sweepDeviceTokens(now),
     );
     await this.ctx.storage.setAlarm(next);
+  }
+
+  /** Who a key acts for, and whether it may control or only connect a machine. */
+  private async principal(
+    storage: DeviceCatalogAccess,
+    kid: string,
+    userId?: string,
+  ): Promise<Principal> {
+    if (!kid) return KEY_REVOKED;
+    let token: DeviceTokenRow | undefined;
+    let id = userId || (await storage.get<string>(`kid:${kid}`));
+    if (!id) {
+      token = await storage.get<DeviceTokenRow>(deviceTokenKey(kid));
+      id = token?.userId;
+    }
+    const email = id ? await storage.get<string>(`id:${id}`) : undefined;
+    const user = email ? await storage.get<UserRow>(`u:${email}`) : undefined;
+    if (!user || user.id !== id) return KEY_REVOKED;
+    const banned = rejectIfBanned(user);
+    if (banned) return { ok: false, ...banned };
+    // Checking the main key also covers tokens derived from it mid-reset.
+    if (!user.kid || !user.priv || !user.tokenHash) return KEY_REVOKED;
+    if (await storage.get(`revoked:${user.kid}`)) return KEY_REVOKED;
+    if (user.kid === kid) {
+      const key = { kid, pub: user.pub, priv: user.priv, tokenHash: user.tokenHash };
+      return { ok: true, user, role: "owner", key };
+    }
+    token ??= await storage.get<DeviceTokenRow>(deviceTokenKey(kid));
+    if (!deviceTokenLive(token, user.kid) || token.userId !== user.id) return KEY_REVOKED;
+    return { ok: true, user, role: "device", key: token, token };
+  }
+
+  private async deviceTokens(userId: string): Promise<DeviceTokenRow[]> {
+    const kids = (await this.ctx.storage.get<string[]>(deviceTokenIndexKey(userId))) ?? [];
+    const rows = await Promise.all(
+      kids.map((kid) => this.ctx.storage.get<DeviceTokenRow>(deviceTokenKey(kid))),
+    );
+    return rows.filter((row): row is DeviceTokenRow => Boolean(row));
+  }
+
+  private async listDeviceTokens(userId: string): Promise<Response> {
+    const user = await this.userById(userId);
+    if (!user) return json({ error: "unauthorized" }, 401);
+    const banned = rejectIfBanned(user);
+    if (banned) return json({ error: banned.error }, banned.status);
+    const devices = await listCatalogDevices<DeviceRow>(this.ctx.storage, userId);
+    const tokens = (await this.deviceTokens(userId))
+      .filter((row) => row.revokedAt || deviceTokenLive(row, user.kid))
+      .map((row) => publicDeviceToken(row, devices));
+    return json({ tokens, limit: DEVICE_TOKEN_LIMIT });
+  }
+
+  private async issueDeviceToken(userId: string, aud: string, body: unknown): Promise<Response> {
+    const wanted = parseDeviceTokenRequest(body);
+    if (!wanted.ok) return json({ error: wanted.error }, 400);
+    return this.withUserMutationLock(userId, async () => {
+      const user = await this.userById(userId);
+      if (!user) return json({ error: "unauthorized" }, 401);
+      const banned = rejectIfBanned(user);
+      if (banned) return json({ error: banned.error }, banned.status);
+      if (!user.kid || !user.tokenHash) {
+        return json({ error: "create the main hub token first" }, 409);
+      }
+      const rows = await this.deviceTokens(userId);
+      if (rows.filter((row) => deviceTokenLive(row, user.kid)).length >= DEVICE_TOKEN_LIMIT) {
+        return json({ error: `at most ${DEVICE_TOKEN_LIMIT} machine tokens per account` }, 409);
+      }
+      const minted = await mintTokenV1({ aud, kidPrefix: DEVICE_TOKEN_KID_PREFIX });
+      const row: DeviceTokenRow = {
+        kid: minted.kid,
+        userId,
+        parentKid: user.kid,
+        pub: minted.pub,
+        priv: minted.priv,
+        tokenHash: minted.hash,
+        prefix: minted.prefix,
+        label: wanted.label,
+        createdAt: Date.now(),
+        expiresAt: wanted.expiresAt,
+        lastUsedAt: 0,
+        replaceDevices: wanted.replaceDevices,
+      };
+      await this.ctx.storage.transaction(async (txn) => {
+        await txn.put(deviceTokenKey(row.kid), row);
+        await txn.put(deviceTokenIndexKey(userId), [...rows.map((item) => item.kid), row.kid]);
+        if (row.expiresAt) await txn.put(deviceTokenExpiryKey(row.expiresAt, row.kid), userId);
+      });
+      if (row.expiresAt) await scheduleEarlierAlarm(this.ctx.storage, row.expiresAt);
+      return json({ token: minted.raw, ...publicDeviceToken(row) });
+    });
+  }
+
+  /** One token, or every token of the account when kid is null. */
+  private async revokeDeviceTokens(userId: string, kid: string | null): Promise<Response> {
+    return this.withUserMutationLock(userId, async () => {
+      const rows = (await this.deviceTokens(userId)).filter((row) => !kid || row.kid === kid);
+      if (kid && rows.length === 0) return json({ error: "not found" }, 404);
+      // Every key dies before the first disconnect, which can fail and be retried.
+      for (const row of rows) {
+        row.revokedAt ??= Date.now();
+        await this.ctx.storage.put(deviceTokenKey(row.kid), row);
+      }
+      const devices = await listCatalogDevices<DeviceRow>(this.ctx.storage, userId);
+      for (const row of rows) {
+        await this.kickDevices(
+          devices.filter((device) => device.kid === row.kid).map((device) => device.id),
+          { ...(await deviceTokenNotice(row)), only: true },
+        );
+        await this.forgetDeviceTokens(userId, [row]);
+      }
+      return json({ ok: true, revoked: rows.length });
+    });
+  }
+
+  private async forgetDeviceTokens(userId: string, rows: DeviceTokenRow[]): Promise<void> {
+    if (rows.length === 0) return;
+    const gone = new Set(rows.map((row) => row.kid));
+    for (const row of rows) {
+      const live = (await this.ctx.storage.get<string[]>(`chals:${row.kid}`)) ?? [];
+      await Promise.all(live.map((nonce) => this.ctx.storage.delete(`chal:${nonce}`)));
+      await this.ctx.storage.delete(`chals:${row.kid}`);
+      if (row.expiresAt) {
+        await this.ctx.storage.delete(deviceTokenExpiryKey(row.expiresAt, row.kid));
+      }
+      await this.ctx.storage.delete(deviceTokenKey(row.kid));
+    }
+    const key = deviceTokenIndexKey(userId);
+    const kids = (await this.ctx.storage.get<string[]>(key)) ?? [];
+    await this.ctx.storage.put(
+      key,
+      kids.filter((kid) => !gone.has(kid)),
+    );
+  }
+
+  /**
+   * An expired key already fails every check. This also closes sockets it left
+   * open, since a direct RTC channel does not pass through the hub.
+   */
+  private async sweepDeviceTokens(now: number): Promise<number> {
+    const due = await this.ctx.storage.list<string>({
+      prefix: DEVICE_TOKEN_EXPIRY_PREFIX,
+      limit: DEVICE_TOKEN_LIMIT,
+    });
+    let next = Number.POSITIVE_INFINITY;
+    for (const [key, userId] of due) {
+      const at = deviceTokenExpiryAt(key);
+      if (at > now) return Math.min(next, at);
+      const kid = key.slice(key.indexOf(":", DEVICE_TOKEN_EXPIRY_PREFIX.length) + 1);
+      try {
+        const response = await this.revokeDeviceTokens(userId, kid);
+        if (response.status === 404) await this.ctx.storage.delete(key);
+      } catch {
+        next = now + DEVICE_TOKEN_SWEEP_RETRY_MS;
+      }
+    }
+    return due.size === DEVICE_TOKEN_LIMIT ? Math.min(next, now + 1_000) : next;
   }
 
   private async ensureFleetLifecycle(): Promise<void> {
@@ -1683,26 +1989,48 @@ export class FleetDO implements DurableObject {
       return json({ error: "device claim requires id, user, kid, and connection" }, 401);
     }
     const result = await this.ctx.storage.transaction(async (txn) => {
-      const email = await txn.get<string>(`id:${row.userId}`);
-      const user = email ? await txn.get<UserRow>(`u:${email}`) : undefined;
-      const banned = rejectIfBanned(user);
-      if (banned) return { ok: false as const, status: banned.status, error: banned.error };
-      if (
-        !user ||
-        user.id !== row.userId ||
-        user.kid !== kid ||
-        !user.tokenHash ||
-        (await txn.get(`revoked:${kid}`))
-      ) {
-        return {
-          ok: false as const,
-          status: 401,
-          error: "Hub token was reset or revoked",
-        };
+      const actor = await this.principal(txn, kid, row.userId);
+      if (!actor.ok) return actor;
+      const { token } = actor;
+      if (token && !(await this.mayBindDevice(txn, row.id, token))) {
+        // The agent keeps retrying, so write only what is new.
+        if (token.refusedDevice !== row.id) {
+          await txn.put(deviceTokenKey(kid), { ...token, refusedDevice: row.id });
+        }
+        return { ok: false as const, status: 409, error: DEVICE_BOUND, code: DEVICE_BOUND_CODE };
       }
-      return this.writeDevice(txn, row);
+      const written = await this.writeDevice(txn, { ...row, kid });
+      if (written.ok && token) {
+        // One use, so a machine later moved elsewhere cannot be taken back.
+        const replaceDevices = token.replaceDevices.filter((id) => id !== row.id);
+        await txn.put(deviceTokenKey(kid), {
+          ...token,
+          replaceDevices,
+          refusedDevice: undefined,
+          lastUsedAt: Date.now(),
+        });
+      }
+      return written;
     });
-    return result.ok ? json({ ok: true }) : json({ error: result.error }, result.status);
+    if (result.ok) return json({ ok: true });
+    const code = "code" in result ? { code: result.code } : {};
+    return json({ error: result.error, ...code }, result.status);
+  }
+
+  /**
+   * A machine token must not impersonate another machine and receive its
+   * commands. An id whose last key is dead is free, so replacing a revoked or
+   * expired token on the same machine needs no extra step.
+   */
+  private async mayBindDevice(
+    txn: DeviceCatalogAccess,
+    deviceId: string,
+    token: DeviceTokenRow,
+  ): Promise<boolean> {
+    const prev = await txn.get<DeviceRow>(deviceCatalogKey(deviceId));
+    if (!prev || prev.kid === token.kid || token.replaceDevices.includes(deviceId)) return true;
+    if (!prev.kid) return false;
+    return !(await this.principal(txn, prev.kid, token.userId)).ok;
   }
 
   async touchDevice(row: DeviceRow, kid: string): Promise<Response> {
@@ -1710,23 +2038,8 @@ export class FleetDO implements DurableObject {
       return json({ error: "device touch requires id, user, kid, and connection" }, 401);
     }
     const result = await this.ctx.storage.transaction(async (txn) => {
-      const email = await txn.get<string>(`id:${row.userId}`);
-      const user = email ? await txn.get<UserRow>(`u:${email}`) : undefined;
-      const banned = rejectIfBanned(user);
-      if (banned) return { ok: false as const, status: banned.status, error: banned.error };
-      if (
-        !user ||
-        user.id !== row.userId ||
-        user.kid !== kid ||
-        !user.tokenHash ||
-        (await txn.get(`revoked:${kid}`))
-      ) {
-        return {
-          ok: false as const,
-          status: 401,
-          error: "Hub token was reset or revoked",
-        };
-      }
+      const actor = await this.principal(txn, kid, row.userId);
+      if (!actor.ok) return actor;
       const current = await txn.get<DeviceRow>(deviceCatalogKey(row.id));
       if (!current || current.userId !== row.userId) {
         return { ok: false as const, status: 404, error: "not found" };
@@ -1734,7 +2047,7 @@ export class FleetDO implements DurableObject {
       if (current.connectionId && current.connectionId !== row.connectionId) {
         return { ok: false as const, status: 409, error: "stale device connection" };
       }
-      return this.writeDevice(txn, { ...row, online: true });
+      return this.writeDevice(txn, { ...row, kid, online: true });
     });
     return result.ok ? json({ ok: true }) : json({ error: result.error }, result.status);
   }
@@ -1921,13 +2234,9 @@ export class FleetDO implements DurableObject {
   async challenge(kid: string, aud: string): Promise<Response> {
     const origin = hubOrigin(aud);
     if (!kid || !origin) return highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
-    if (await this.ctx.storage.get(`revoked:${kid}`))
-      return highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
-    const userId = await this.ctx.storage.get<string>(`kid:${kid}`);
-    const user = userId ? await this.userById(userId) : null;
-    const banned = rejectIfBanned(user);
-    if (banned) return json({ error: banned.error }, banned.status);
-    if (!user?.priv || user.kid !== kid) return highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
+    const actor = await this.principal(this.ctx.storage, kid);
+    if (!actor.ok) return refuseKey(actor);
+    const { user, key } = actor;
     const nonce = [...crypto.getRandomValues(new Uint8Array(32))]
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
@@ -1937,24 +2246,20 @@ export class FleetDO implements DurableObject {
     await Promise.all(dropped.map((n) => this.ctx.storage.delete(`chal:${n}`)));
     await this.ctx.storage.put(`chal:${nonce}`, { kid, userId: user.id, exp });
     await this.ctx.storage.put(`chals:${kid}`, list);
-    const sig = await signChallenge({ privatePkcs8B64: user.priv, aud: origin, kid, nonce });
-    if (await this.ctx.storage.get(`revoked:${kid}`))
+    const sig = await signChallenge({ privatePkcs8B64: key.priv, aud: origin, kid, nonce });
+    if (!(await this.principal(this.ctx.storage, kid)).ok)
       return highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
     return json({ nonce, kid, aud: origin, exp, sig });
   }
 
   async resolveWrap(kid: string, wrap: string): Promise<Response> {
     if (!kid || !wrap) return highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
-    if (await this.ctx.storage.get(`revoked:${kid}`))
-      return highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
-    const userId = await this.ctx.storage.get<string>(`kid:${kid}`);
-    const user = userId ? await this.userById(userId) : null;
-    const banned = rejectIfBanned(user);
-    if (banned) return json({ error: banned.error }, banned.status);
-    if (!user?.priv || user.kid !== kid) return highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
+    const actor = await this.principal(this.ctx.storage, kid);
+    if (!actor.ok) return refuseKey(actor);
+    const { user, key } = actor;
     let opened: { sec: string; nonce: string };
     try {
-      opened = await unwrapAuth({ privatePkcs8B64: user.priv, wrapB64: wrap });
+      opened = await unwrapAuth({ privatePkcs8B64: key.priv, wrapB64: wrap });
     } catch {
       return highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
     }
@@ -1968,10 +2273,9 @@ export class FleetDO implements DurableObject {
       return highSecJson(HIGH_SEC_HANDSHAKE, 401);
     }
     const hash = await hashHubToken(opened.sec);
-    if (await this.ctx.storage.get(`revoked:${kid}`))
+    if (hash !== key.tokenHash || !(await this.principal(this.ctx.storage, kid)).ok)
       return highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
-    if (hash !== user.tokenHash) return highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
-    return json({ id: user.id, email: user.email, kid });
+    return json({ id: user.id, email: user.email, kid, role: actor.role });
   }
 
   async resolveBearer(token: string): Promise<Response> {
@@ -1983,20 +2287,17 @@ export class FleetDO implements DurableObject {
     }
     const origin = configuredOrigin(this.env);
     if (claims.aud !== origin) return highSecJson(audMismatch(claims.aud, origin), 401);
-    const userId = await this.ctx.storage.get<string>(`kid:${claims.kid}`);
-    const user = userId ? await this.userById(userId) : null;
-    const banned = rejectIfBanned(user);
-    if (banned) return json({ error: banned.error }, banned.status);
     const hash = await hashHubToken(claims.sec);
-    if (
-      !user ||
-      user.kid !== claims.kid ||
-      user.pub !== claims.pub ||
-      user.tokenHash !== hash ||
-      (await this.ctx.storage.get(`revoked:${claims.kid}`))
-    ) {
+    const actor = await this.principal(this.ctx.storage, claims.kid);
+    if (!actor.ok) return refuseKey(actor);
+    if (actor.key.pub !== claims.pub || actor.key.tokenHash !== hash) {
       return highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
     }
+    // Bearer is the MCP transport, which is control access.
+    if (actor.role === "device") {
+      return json({ error: DEVICE_TOKEN_DENIED, code: DEVICE_TOKEN_CODE }, 403);
+    }
+    const { user } = actor;
     return json({ id: user.id, email: user.email, kid: claims.kid });
   }
 
@@ -2054,7 +2355,20 @@ export class FleetDO implements DurableObject {
     ) {
       return json({ error: "invalid RTC ticket" }, 400);
     }
-    return json({ statement: await signFleetStatement({ privatePkcs8B64: user.priv, statement }) });
+    const ticket = await signFleetStatement({ privatePkcs8B64: user.priv, statement });
+    const deviceKid = String(body.device_kid ?? "") || kid;
+    if (deviceKid === kid) return json({ statement: ticket, device_statement: ticket });
+    // Each side verifies the ticket with its own token, so a machine on a
+    // derived token needs the same statement under its own key.
+    const device = await this.principal(this.ctx.storage, deviceKid, userId);
+    if (!device.ok) return json({ error: device.error }, device.status);
+    return json({
+      statement: ticket,
+      device_statement: await signFleetStatement({
+        privatePkcs8B64: device.key.priv,
+        statement: { ...statement, kid: deviceKid },
+      }),
+    });
   }
 
   async peerSessionTicket(record?: PeerSessionRecord): Promise<Response> {
@@ -2072,12 +2386,22 @@ export class FleetDO implements DurableObject {
     }
     try {
       const statement = buildPeerSessionTicketStatement(record);
-      return json({
-        statement: await signFleetStatement({
-          privatePkcs8B64: user.priv,
-          statement: { ...statement },
-        }),
+      const ticket = await signFleetStatement({
+        privatePkcs8B64: user.priv,
+        statement: { ...statement },
       });
+      const statements = { source: ticket, target: ticket };
+      for (const side of ["source", "target"] as const) {
+        const kid = record.endpointKids?.[side];
+        if (!kid || kid === record.kid) continue;
+        const device = await this.principal(this.ctx.storage, kid, record.userId);
+        if (!device.ok) return json({ error: device.error }, device.status);
+        statements[side] = await signFleetStatement({
+          privatePkcs8B64: device.key.priv,
+          statement: { ...statement, kid },
+        });
+      }
+      return json({ statement: ticket, statements });
     } catch {
       return json({ error: "invalid peer session ticket" }, 400);
     }
@@ -2099,18 +2423,14 @@ export class FleetDO implements DurableObject {
     await this.ctx.storage.put(`u:${user.email}`, user);
   }
 
-  async beginTokenRevocation(user: UserRow): Promise<RevocationNotice | null> {
+  async beginTokenRevocation(user: UserRow): Promise<Revocation | null> {
     if (!user.kid || !user.priv) return null;
     const kid = user.kid;
     // A kid is globally unique and old tokens must stay dead. One small marker
     // per reset is cheaper and safer than a bounded tombstone cache whose
     // eviction could reopen a delayed request.
     await this.ctx.storage.put(`revoked:${kid}`, Date.now());
-    const statement = await signFleetStatement({
-      privatePkcs8B64: user.priv,
-      statement: { v: 1, kind: "auth_revoked", kid, at: Date.now(), reason: "token_reset" },
-    });
-    return { kid, statement };
+    return authRevokedNotice(kid, user.priv);
   }
 
   private async withUserMutationLock<T>(userId: string, mutate: () => Promise<T>): Promise<T> {
@@ -2129,8 +2449,15 @@ export class FleetDO implements DurableObject {
     }
   }
 
-  async kickUserDevices(userId: string, revocation: RevocationNotice | null = null) {
+  async kickUserDevices(userId: string, revocation: Revocation | null = null) {
     const devices = await this.list(userId);
+    await this.kickDevices(
+      devices.map((device) => device.id),
+      revocation,
+    );
+  }
+
+  private async kickDevices(devices: string[], revocation: Revocation | null) {
     if (devices.length === 0) return;
     const job = crypto.randomUUID();
     const root = this.env.REVOCATION.get(this.env.REVOCATION.idFromName(`${job}:root`));
@@ -2139,7 +2466,7 @@ export class FleetDO implements DurableObject {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          devices: devices.map((device) => device.id),
+          devices,
           revocation,
           job,
           node: "root",
@@ -2635,21 +2962,20 @@ export class DeviceDO implements DurableObject {
     const url = new URL(request.url);
 
     if (url.pathname === "/kick" && request.method === "POST") {
-      const revocation = (await request.json().catch(() => ({}))) as Partial<RevocationNotice>;
-      if (revocation.kid) {
-        this.revokedKids.add(revocation.kid);
+      const revocation = (await request.json().catch(() => ({}))) as Partial<Revocation>;
+      const notices = new Map<string, string>();
+      for (const { kid, statement } of [revocation, ...(revocation.derived ?? [])]) {
+        if (!kid) continue;
+        this.revokedKids.add(kid);
+        const signed = statement?.payload && statement.sig;
+        notices.set(kid, signed ? JSON.stringify(envelope("auth_revoked", { kid, statement })) : "");
       }
-      const notice =
-        revocation.kid && revocation.statement?.payload && revocation.statement.sig
-          ? JSON.stringify(
-              envelope("auth_revoked", {
-                kid: revocation.kid,
-                statement: revocation.statement,
-              }),
-            )
-          : "";
+      const mainNotice = notices.get(revocation.kid ?? "") ?? "";
       let closeFailures = 0;
       for (const ws of this.ctx.getWebSockets()) {
+        const { kid = "" } = (ws.deserializeAttachment?.() ?? {}) as WsAttachment;
+        if (revocation.only && kid !== revocation.kid) continue;
+        const notice = notices.get(kid) ?? mainNotice;
         if (notice) {
           try {
             ws.send(notice);
@@ -2792,7 +3118,9 @@ export class DeviceDO implements DurableObject {
       if (!validRtcSid(sid) || !validRtcSdp(offer) || !userId || !kid || !operatorId) {
         return json({ error: "invalid RTC offer" }, 400);
       }
-      if (att.userId !== userId || att.kid !== kid)
+      // The machine may hold a derived key. Both keys are checked again when
+      // the ticket is signed.
+      if (att.userId !== userId || !att.kid)
         return json({ error: "token session changed" }, 401);
       if (!normalizeCaps(att.caps).includes("rtc_v1")) {
         return json({ error: "unsupported", code: "UNSUPPORTED_CAP", missing: "rtc_v1" }, 409);
@@ -2802,6 +3130,7 @@ export class DeviceDO implements DurableObject {
         sid,
         userId,
         kid,
+        deviceKid: att.kid,
         deviceId: String(body.device_id ?? att.deviceId ?? ""),
         operatorId,
         offer,
@@ -3187,7 +3516,8 @@ export class DeviceDO implements DurableObject {
           )
         : null;
       if (!row || row.exp < Date.now() || !validRtcSdp(answer)) return;
-      if (row.userId !== att.userId || row.kid !== att.kid || row.deviceId !== att.deviceId) return;
+      const deviceKid = row.deviceKid ?? row.kid;
+      if (row.userId !== att.userId || deviceKid !== att.kid || row.deviceId !== att.deviceId) return;
       const offerFp = rtcFingerprint(row.offer);
       const answerFp = rtcFingerprint(answer);
       if (!offerFp || !answerFp) return;
@@ -3199,6 +3529,7 @@ export class DeviceDO implements DurableObject {
             sid,
             user_id: row.userId,
             kid: row.kid,
+            device_kid: deviceKid,
             device_id: row.deviceId,
             operator_id: row.operatorId,
             offer_fp: offerFp,
@@ -3208,12 +3539,15 @@ export class DeviceDO implements DurableObject {
         }),
       );
       if (!signed.ok) return;
-      const value = (await signed.json()) as { statement?: SignedFleetStatement };
-      if (!value.statement) return;
+      const value = (await signed.json()) as {
+        statement?: SignedFleetStatement;
+        device_statement?: SignedFleetStatement;
+      };
+      if (!value.statement || !value.device_statement) return;
       row.answer = answer;
       row.ticket = value.statement;
       await this.putDeviceExpiry(`rtc:${sid}`, row, row.exp);
-      ws.send(JSON.stringify(envelope("rtc_ticket", { sid, statement: row.ticket })));
+      ws.send(JSON.stringify(envelope("rtc_ticket", { sid, statement: value.device_statement })));
       return;
     }
 
@@ -4008,9 +4342,14 @@ async function resolveMcpBearer(
   const actor = (await resolved.json().catch(() => ({}))) as Actor & {
     kid?: string;
     error?: string;
+    code?: string;
   };
   if (!resolved.ok || !actor.id || !actor.kid) {
-    return json({ error: actor.error || "unauthorized" }, resolved.ok ? 401 : resolved.status);
+    const code = actor.code === DEVICE_TOKEN_CODE ? { code: actor.code } : {};
+    return json(
+      { error: actor.error || "unauthorized", ...code },
+      resolved.ok ? 401 : resolved.status,
+    );
   }
   return { ...actor, kid: actor.kid };
 }
@@ -4042,7 +4381,15 @@ function fleetChallenge(fleet: DurableObjectStub, kid: string, aud: string) {
   return fleet.fetch(new Request(`https://fleet/challenge?${q}`));
 }
 
-async function resolveActor(request: Request, fleet: DurableObjectStub): Promise<Resolved> {
+/**
+ * Machine tokens are refused unless the route opts in, so a new route is closed
+ * to them by default.
+ */
+async function resolveActor(
+  request: Request,
+  fleet: DurableObjectStub,
+  { allowDevice = false } = {},
+): Promise<Resolved> {
   const auth = parseAuthorization(request.headers.get("authorization"));
   if (auth.kind === "oaep") {
     const wrapRes = await fleet.fetch(
@@ -4054,7 +4401,12 @@ async function resolveActor(request: Request, fleet: DurableObjectStub): Promise
     );
     const data = (await wrapRes.json()) as Actor & { error?: string; code?: string };
     if (data.error === "banned") return { error: "banned", status: 403 };
-    if (wrapRes.ok && data.id) return { actor: { id: data.id, email: data.email, kid: data.kid } };
+    if (wrapRes.ok && data.id) {
+      if (data.role !== "owner" && !(allowDevice && data.role === "device")) {
+        return { error: DEVICE_TOKEN_DENIED, status: 403, code: DEVICE_TOKEN_CODE };
+      }
+      return { actor: { id: data.id, email: data.email, kid: data.kid, role: data.role } };
+    }
     return {
       error: data.error || HIGH_SEC_KEY_MISMATCH,
       status: wrapRes.status || 401,

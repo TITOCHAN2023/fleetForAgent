@@ -44,7 +44,12 @@ export function generateUserKeypair(): Promise<{
   publicSpkiB64: string;
   privatePkcs8B64: string;
 }>;
-export function mintTokenV1(opts?: { aud?: string; now?: () => number }): Promise<{
+export function mintTokenV1(opts?: {
+  aud?: string;
+  now?: () => number;
+  /** Prepended to the key id. */
+  kidPrefix?: string;
+}): Promise<{
   raw: string;
   hash: string;
   prefix: string;

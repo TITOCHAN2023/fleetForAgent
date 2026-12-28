@@ -37,11 +37,13 @@ Tasks live on the device. Keep the returned task identity and use `wait` / `get_
 ## Connect your first machine
 
 1. Sign in to the [hosted Hub](https://fleet.ginfo.cc) with Google or X. Generate your account token in Settings and store it securely.
-2. Copy the macOS/Linux/WSL or Windows installer from Settings, or download a release. Install Fleet Sandbox on each target computer with the same Hub URL and token. Begin with `ask` permission.
+2. Copy the macOS/Linux/WSL or Windows installer from Settings, or download a release. Install Fleet Sandbox on each target computer with the same Hub URL and a machine token created there. Begin with `ask` permission.
 3. Copy an MCP configuration from Settings into your AI client. Choose Streamable HTTP, classic SSE for a compatible client, or local stdio with Node and `fleet-tool`.
 4. Ask the AI to list machines, select one by ID or unique alias, and run a harmless command. Check that the result belongs to the intended device.
 
-Configurations remain visible when the page no longer holds your plaintext token. Add your saved token yourself. **Do not reset a working token just to copy configuration.** A reset revokes all clients using it.
+Configurations remain visible when the page no longer holds your plaintext token. Add your saved token yourself. **Do not reset a working token just to copy configuration.** A reset revokes all clients using it, and every machine token.
+
+The main token controls your whole fleet, so keep it on the AI-client side. A **machine token** only connects a Sandbox: every control route and MCP refuses it, and you can revoke it without touching other machines. Machines already connected with the main token keep working. To move one, select it under "Use for" when you create its token.
 
 Remote MCP requests must send authorization on every request, including session continuation and deletion. A Session ID is not a credential. Clients that only authenticate initialization need an update or a configuration change; clients already sending credentials on every request retain the same protocol.
 

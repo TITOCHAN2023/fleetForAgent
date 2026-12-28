@@ -55,7 +55,10 @@ export type PeerSessionRecord = {
   v: 1;
   sessionId: string;
   userId: string;
+  /** Key of the operator that opened the session. */
   kid: string;
+  /** Keys of machines that connect with a token of their own. */
+  endpointKids?: Partial<Record<PeerSide, string>>;
   operatorId: string;
   coordinator: { kind: PeerEndpointKind; id: string };
   protocol: {
@@ -699,7 +702,7 @@ export class PeerSessionDO implements DurableObject {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           user_id: record.userId,
-          kid: record.kid,
+          kid: endpointKid(record, item.side),
           device_id: item.endpoint.id,
           delivery_id: item.deliveryId,
           type: item.envelope.type,
@@ -724,10 +727,14 @@ export class PeerSessionDO implements DurableObject {
       }),
     );
     if (!response.ok) fail(409, "TICKET_REJECTED", "ticket signer rejected session");
-    const body = (await response.json()) as { statement?: SignedPeerTicket };
+    const body = (await response.json()) as {
+      statement?: SignedPeerTicket;
+      statements?: Partial<Record<PeerSide, SignedPeerTicket>>;
+    };
     if (!body.statement?.payload || !body.statement.sig)
       fail(500, "TICKET_REJECTED", "ticket is missing");
     const statement = body.statement;
+    const { source = statement, target = statement } = body.statements ?? {};
     await this.ctx.storage.transaction(async (txn) => {
       const record = await txn.get<PeerSessionRecord>("session");
       let outbox = (await txn.get<OutboxEntry[]>("outbox")) ?? [];
@@ -736,8 +743,8 @@ export class PeerSessionDO implements DurableObject {
       if (record && ticketReady(record, job.roundId, now)) {
         record.ticket = statement;
         record.updatedAt = now;
-        add(outbox, ticketDelivery(record, "source", statement, now));
-        add(outbox, ticketDelivery(record, "target", statement, now));
+        add(outbox, ticketDelivery(record, "source", source, now));
+        add(outbox, ticketDelivery(record, "target", target, now));
         await txn.put("session", record);
       }
       await txn.put("outbox", outbox);
@@ -790,7 +797,10 @@ function parseCreate(body: Record<string, unknown>) {
     "initiator",
     "source",
     "target",
+    "endpoint_kids",
   ]);
+  const endpointKids = object(body.endpoint_kids ?? {}, "endpoint_kids");
+  strictKeys(endpointKids, ["source", "target"]);
   const protocol = object(body.protocol, "protocol");
   strictKeys(protocol, ["id", "abi", "transport", "approval"]);
   if (protocol.abi !== "fleet.plugin.peer.v1" || protocol.transport !== "direct_ordered")
@@ -808,6 +818,9 @@ function parseCreate(body: Record<string, unknown>) {
     sessionId: uuid(body.session_id, "session_id"),
     userId: id(body.user_id, "user_id"),
     kid: id(body.kid, "kid"),
+    endpointKids: Object.fromEntries(
+      Object.entries(endpointKids).map(([side, kid]) => [side, id(kid, "endpoint_kids")]),
+    ) as Partial<Record<PeerSide, string>>,
     operatorId: id(body.operator_id, "operator_id"),
     coordinator: basicEndpoint(coordinatorValue, "coordinator"),
     protocol: {
@@ -834,6 +847,7 @@ function createRecord(
     sessionId: value.sessionId,
     userId: value.userId,
     kid: value.kid,
+    endpointKids: value.endpointKids,
     operatorId: value.operatorId,
     coordinator: value.coordinator,
     protocol: value.protocol,
@@ -1251,8 +1265,13 @@ function callerFrom(request: Request): PeerCaller {
     id: id(request.headers.get("x-peer-caller-id"), "caller"),
   };
 }
+function endpointKid(record: PeerSessionRecord, side: PeerSide) {
+  return record.endpointKids?.[side] ?? record.kid;
+}
 function assertOwner(record: PeerSessionRecord, caller: PeerCaller) {
-  if (record.userId !== caller.userId || record.kid !== caller.kid)
+  const side = caller.kind === "device" ? participant(record, caller) : null;
+  const kid = side ? endpointKid(record, side) : record.kid;
+  if (record.userId !== caller.userId || kid !== caller.kid)
     fail(404, "NOT_FOUND", "peer session not found");
 }
 function assertSide(record: PeerSessionRecord, caller: PeerCaller, side: PeerSide) {

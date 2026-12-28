@@ -204,12 +204,16 @@ test("tokenless Settings configs stay copyable and omit every token field", () =
   const start = html.indexOf("function copyBlock");
   const end = html.indexOf("function promptView", start);
   assert.ok(start > 0 && end > start);
-  const setup = new Function(`
+  const state = {
+    meta: { hasToken: true }, computers: [], machineTokens: [], machineSecret: "",
+    machineForm: { label: "", days: "0", replace: "" },
+  };
+  const setup = new Function("state", `
     function esc(s) { return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/\\"/g,"&quot;"); }
     function t(k) { return k; }
     ${html.slice(start, end)}
     return readySetup;
-  `)();
+  `)(state);
 
   const tokenless = setup("https://fleet.ginfo.cc", "");
   assert.match(tokenless, /fleet-tool\.tgz/);
@@ -224,8 +228,14 @@ test("tokenless Settings configs stay copyable and omit every token field", () =
   assert.match(complete, /FLEET_TOKEN/);
   assert.match(complete, /Authorization/);
   assert.match(complete, /mcpHttpConfig/);
-  assert.match(complete, /--token/);
-  assert.match(complete, /-Token/);
+  assert.doesNotMatch(complete, /--token|-Token/, "installers must never carry the main token");
+
+  state.machineSecret = "flt_1.machine";
+  const install = setup("https://fleet.ginfo.cc", "flt_1.demo", "install");
+  assert.match(install, /--token 'flt_1\.machine'/);
+  assert.match(html, /readySetup\(location\.origin, state\.secret, "mcp"\)/);
+  assert.doesNotMatch(install, /flt_1\.demo/);
+  assert.doesNotMatch(setup("https://fleet.ginfo.cc", "flt_1.demo", "mcp"), /flt_1\.machine/);
 });
 
 test("landing pairs Help with Google and Docs with X", () => {

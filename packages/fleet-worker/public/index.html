@@ -42,7 +42,7 @@
       }
       * { box-sizing: border-box; }
       html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--fg); font: 15px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
-      button, input, a { font: inherit; }
+      button, input, select, a { font: inherit; }
       a { color: inherit; text-decoration: none; }
       button { cursor: pointer; }
       #app { min-height: 100svh; }
@@ -133,7 +133,7 @@
       .setup-copy .btn { height: 32px; padding: 0 12px; font-size: 12px; }
       .kv { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; font-family: var(--mono); }
       .kv span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; }
-      input { height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); color: var(--fg); width: 100%; }
+      input, select { height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); color: var(--fg); width: 100%; }
       .err { color: var(--bad); font-size: 13px; min-height: 1.2em; }
       .machine { border: 1px solid var(--border); border-radius: 12px; padding: 16px; background: var(--surface); display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px 20px; }
       .machine-main { min-width: 0; }
@@ -144,6 +144,9 @@
       .machine-actions .btn { height: 32px; padding: 0 12px; font-size: 12px; }
       .alias-form { display: grid; gap: 14px; }
       .alias-context { display: grid; gap: 4px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--elevated); }
+      .machine-token { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px 0; border-top: 1px solid var(--border); }
+      .machine-token > div { min-width: 0; overflow-wrap: anywhere; }
+      .machine-token > .btn { flex: none; }
       .alias-context .kv { font-family: var(--sans); }
       .alias-context .kv span:last-child { font-family: var(--mono); }
       .alias-field { display: grid; gap: 6px; }
@@ -255,34 +258,51 @@
           s3: "3. 导入 Tool",
           s3b: "把 FLEET_URL 和 FLEET_TOKEN 交给 Cursor / Claude / 任意 MCP 客户端。",
           s4: "4. 列机器、选一台、执行",
-          hubTitle: "中枢钥匙", hubBody: "机器侧 Sandbox 插件和 AI 侧 Fleet Tool 使用同一个中枢地址与 Hub token。",
+          hubTitle: "中枢钥匙", hubBody: "主 token 给 AI 侧的 Fleet Tool 使用，能控制所有机器。机器侧建议使用下面的机器 token。",
           url: "中枢地址（本站）", token: "Hub token", none: "还没有 token",
           generate: "生成 token", reset: "重置 token",
-          resetHint: "旧钥匙立刻作废。每个 Sandbox 插件和工具都要重新填。",
+          resetHint: "旧钥匙和所有机器 token 立刻作废。每个 Sandbox 插件和工具都要重新填。",
           copy: "复制", secretOnce: "只显示一次，现在就复制走。",
           resetConfirm: "重置这把 token？",
-          resetConfirmBody: "旧的 RSA 钥匙立刻作废。每台 Sandbox 插件、每个 MCP 客户端都要重新填新 token。在线设备连接会断开（1008 token reset）。",
+          resetConfirmBody: "旧的 RSA 钥匙立刻作废。所有机器 token 也会一起作废。每台 Sandbox 插件、每个 MCP 客户端都要重新填新 token，在线设备连接会断开（1008 token reset）。",
           minting: "正在生成 RSA-2048 钥匙…",
           anatomy: "这把钥匙怎么组成",
           anatomyPrefix: "前缀", anatomyAud: "受众（HUB_ORIGIN）", anatomyKid: "钥匙 id",
           anatomyIat: "签发时间", anatomySig: "签名",
           anatomyRsa: "RSA-2048 PSS。机器侧 Sandbox 发送 Fleet-OAEP；远程 MCP 配置使用 Bearer。",
           promptCancel: "取消", promptContinue: "重置", promptClose: "完成",
-          toolHint: "FLEET_URL 用本站，FLEET_TOKEN 用这把钥匙。",
+          toolHint: "FLEET_URL 用本站，FLEET_TOKEN 用这把主 token。",
           mcpTitle: "把 Fleet 接入 AI 客户端",
           mcpBody: "三种配置同级：本地 stdio、推荐的远程 Streamable HTTP，以及兼容旧客户端的经典 SSE。它们都会接入同一个 Fleet 中枢。",
           mcpStdioConfig: "本地 stdio · npx（Cursor / Claude Desktop）",
           mcpHttpConfig: "远程 Streamable HTTP MCP（推荐 / Grok）",
           mcpSseConfig: "远程经典 SSE MCP（兼容）",
-          setupNeedsToken: "当前页面拿不到 Token 明文，所以配置和安装命令仍会显示，但会省略 Token。可把已保存的 Token 补进复制后的配置，无需为此重置；无 Token 的安装命令只安装，不启动 Fleet。",
+          setupNeedsToken: "当前页面拿不到 Token 明文，所以下面的配置会省略 Token。可把已保存的 Token 补进复制后的配置，无需为此重置。",
           quickTitle: "安装 Fleet Sandbox 插件",
-          quickBody: "一条命令会自动选择当前系统和 CPU 的正式 Release，校验 SHA-256，并安装到用户目录。有 Token 时会以“需确认”权限立即启动；没有 Token 时安装后停止。",
+          quickBody: "一条命令会自动选择当前系统和 CPU 的正式 Release，校验 SHA-256，并安装到用户目录。填入机器 token 时会以“需确认”权限立即启动；没有 token 时安装后停止。",
           posixInstall: "macOS / Linux / WSL",
           windowsInstall: "Windows PowerShell",
           desktopHint: "需要完整安装包、托盘和本机设置界面？",
           desktopLink: "下载图形客户端",
-          shellHistory: "这些命令包含 Hub token。只在可信终端运行；必要时清理或保护 shell 历史记录。",
-          empty: "还没有机器。安装 Fleet Sandbox 插件，填中枢地址和 token，连接后会显示在这里。",
+          shellHistory: "这些命令包含机器 token。它只能连接机器，不能控制其他机器；仍请只在可信终端运行，必要时清理 shell 历史记录。",
+          machineTitle: "机器 token",
+          machineBody: "给每台机器单独一把。机器 token 只能让 Sandbox 连上来，不能用在 AI 客户端控制机器，泄露时撤销它一把就好。",
+          machineLabel: "备注", machineLabelHint: "例如：办公室 NAS",
+          machineExpiry: "有效期", machineNever: "永久", machineDays: "天",
+          machineReplace: "用于已有机器", machineReplaceNone: "新机器",
+          machineReplaceHint: "机器编号会绑定连接它的 token。已连接过的机器要换成新的 token，请在这里选中它。",
+          machineCreate: "生成机器 token", machineCreating: "正在生成…",
+          machineReady: "只显示一次。下面的安装命令已经填好这把机器 token。",
+          machineNeedsMain: "请先在“连接凭证”生成主 token。",
+          machineNeedsToken: "先在上面生成机器 token，命令里就会自动填好。现在的命令只安装，不启动 Fleet。",
+          machineNone: "还没有机器 token。", machineAdd: "新增机器 token", machineNoLabel: "未命名",
+          machineCreated: "建立", machineUsed: "最近连接", machineUnused: "未使用", machineExpires: "到期",
+          machineRefused: "连接被拒绝：它还绑定着另一把 token。请重新生成一把，并在“用于已有机器”选中它。",
+          machineRevoke: "撤销", machineRevoking: "正在撤销并断开机器…", machineRetry: "重试断开", machineRevokeAll: "全部撤销",
+          machineRevokeTitle: "撤销这把机器 token？", machineRevokeAllTitle: "撤销全部机器 token？",
+          machineRevokeBody: "使用它的机器会立刻断开，要换新的 token 才能再连上。其他机器和 AI 客户端不受影响。",
+          machineRevokeAllBody: "所有使用机器 token 的机器会立刻断开。使用主 token 的机器和 AI 客户端不受影响。",
+          empty: "还没有机器。安装 Fleet Sandbox 插件，填中枢地址和机器 token，连接后会显示在这里。",
           online: "在线", offline: "离线", agentVersion: "Sandbox",
           setAlias: "设置别名", editAlias: "修改别名", aliasTitle: "机器别名", aliasLabel: "别名",
           aliasPlaceholder: "例如：新加坡 128GB", aliasHint: "同一账号内需要唯一。支持中文和空格；留空保存等同于清除。",
@@ -327,34 +347,51 @@
           s3: "3. Import the tool",
           s3b: "Give Cursor / Claude / any MCP client FLEET_URL and FLEET_TOKEN.",
           s4: "4. List, pick one, run",
-          hubTitle: "Hub access", hubBody: "Use the same hub origin and Hub token in each machine-side Sandbox plugin and the AI-side Fleet Tool.",
+          hubTitle: "Hub access", hubBody: "The main token is for the AI-side Fleet Tool and can control every machine. Give machines the machine tokens below instead.",
           url: "Hub address (this site)", token: "Hub token", none: "No token yet",
           generate: "Generate token", reset: "Reset token",
-          resetHint: "Old tokens die immediately. Re-paste on every Sandbox plugin and tool.",
+          resetHint: "The old token and every machine token die immediately. Re-paste on every Sandbox plugin and tool.",
           copy: "Copy", secretOnce: "Shown once. Copy it now.",
           resetConfirm: "Reset this token?",
-          resetConfirmBody: "The old RSA key dies immediately. Every Sandbox plugin and MCP client must be given the new token. Live device sockets close (1008 token reset).",
+          resetConfirmBody: "The old RSA key dies immediately, and so does every machine token. Every Sandbox plugin and MCP client must be given a new token. Live device sockets close (1008 token reset).",
           minting: "Minting RSA-2048 key…",
           anatomy: "How this token is composed",
           anatomyPrefix: "Prefix", anatomyAud: "Audience (HUB_ORIGIN)", anatomyKid: "Key id",
           anatomyIat: "Issued", anatomySig: "Signature",
           anatomyRsa: "RSA-2048 PSS. Machine-side Sandbox uses Fleet-OAEP; remote MCP configuration uses Bearer.",
           promptCancel: "Cancel", promptContinue: "Reset", promptClose: "Done",
-          toolHint: "FLEET_URL is this origin. FLEET_TOKEN is this key.",
+          toolHint: "FLEET_URL is this origin. FLEET_TOKEN is this main token.",
           mcpTitle: "Connect Fleet to your AI client",
           mcpBody: "Three peer options connect to the same Fleet hub: local stdio, recommended remote Streamable HTTP, and classic SSE for legacy clients.",
           mcpStdioConfig: "Local stdio · npx (Cursor / Claude Desktop)",
           mcpHttpConfig: "Remote Streamable HTTP MCP (recommended / Grok)",
           mcpSseConfig: "Remote classic SSE MCP (compatibility)",
-          setupNeedsToken: "The token plaintext is not available in this page load, so these configurations and commands stay visible but omit it. Paste your saved token into the copied config; generate one only if needed; a tokenless install command installs without starting Fleet.",
+          setupNeedsToken: "The token plaintext is not available in this page load, so these configurations omit it. Paste your saved token into the copied config; generate one only if needed.",
           quickTitle: "Install the Fleet Sandbox plugin",
-          quickBody: "One command downloads the published GitHub Release for this OS and CPU, verifies SHA-256, and installs it in your user directory. With a token it starts immediately with Ask permission; without one it stops after installation.",
+          quickBody: "One command downloads the published GitHub Release for this OS and CPU, verifies SHA-256, and installs it in your user directory. With a machine token it starts immediately with Ask permission; without one it stops after installation.",
           posixInstall: "macOS / Linux / WSL",
           windowsInstall: "Windows PowerShell",
           desktopHint: "Need the packaged desktop app, tray, and local settings UI?",
           desktopLink: "Download the desktop client",
-          shellHistory: "These commands contain the Hub token. Run them only in a trusted terminal, then clear or protect shell history if needed.",
-          empty: "No machines yet. Install the Fleet Sandbox plugin, set this origin and token, and connect.",
+          shellHistory: "These commands contain a machine token. It can connect a machine but cannot control others. Still run them only in a trusted terminal, and clear shell history if needed.",
+          machineTitle: "Machine tokens",
+          machineBody: "Use a separate one per machine. A machine token can only connect a Sandbox. It cannot be used in an AI client to control machines, and if it leaks you revoke just that one.",
+          machineLabel: "Label", machineLabelHint: "For example: office NAS",
+          machineExpiry: "Expires", machineNever: "Never", machineDays: "days",
+          machineReplace: "Use for", machineReplaceNone: "A new machine",
+          machineReplaceHint: "A machine id is bound to the token that connected it. To move a known machine to a new token, select it here.",
+          machineCreate: "Create machine token", machineCreating: "Creating…",
+          machineReady: "Shown once. The install commands below already contain this machine token.",
+          machineNeedsMain: "Generate the main token under Credentials first.",
+          machineNeedsToken: "Create a machine token above and it is filled in for you. As shown, the command installs without starting Fleet.",
+          machineNone: "No machine tokens yet.", machineAdd: "Add a machine token", machineNoLabel: "Unnamed",
+          machineCreated: "Created", machineUsed: "Last connected", machineUnused: "Never used", machineExpires: "Expires",
+          machineRefused: "was refused: it is bound to another token. Create a new token with this machine selected under Use for.",
+          machineRevoke: "Revoke", machineRevoking: "Revoking and disconnecting…", machineRetry: "Retry disconnect", machineRevokeAll: "Revoke all",
+          machineRevokeTitle: "Revoke this machine token?", machineRevokeAllTitle: "Revoke all machine tokens?",
+          machineRevokeBody: "Machines using it disconnect now and need a new token to come back. Other machines and AI clients are not affected.",
+          machineRevokeAllBody: "Every machine that uses a machine token disconnects now. Machines on the main token and AI clients are not affected.",
+          empty: "No machines yet. Install the Fleet Sandbox plugin, set this origin and a machine token, and connect.",
           online: "online", offline: "offline", agentVersion: "Sandbox",
           setAlias: "Set alias", editAlias: "Edit alias", aliasTitle: "Machine alias", aliasLabel: "Alias",
           aliasPlaceholder: "For example: Singapore 128GB", aliasHint: "Must be unique in this account. Spaces are allowed; saving an empty value clears it.",
@@ -370,6 +407,12 @@
         locale: localStorage.getItem("fleet-locale") === "zh" ? "zh" : "en",
         themePref: localStorage.getItem("fleet-theme") || "system",
         user: null,
+        machineTokens: [],
+        machineSecret: "",
+        machineForm: { label: "", days: "0", replace: "" },
+        machineBusy: false,
+        machineError: "",
+        revokeId: "",
         tab: "fleet",
         setupPanel: "mcp",
         mcpTransport: "http",
@@ -558,8 +601,14 @@
       async function go(path) {
         if (location.pathname + location.hash !== path) history.pushState({}, "", path);
         syncRoute();
-        await Promise.all([loadBlog(), loadPluginRegistry()]);
+        await Promise.all([loadBlog(), loadPluginRegistry(), refreshMachineTokens()]);
         render();
+      }
+      /** A machine may have connected since the page was loaded. */
+      async function refreshMachineTokens() {
+        if (!signedIn() || state.tab !== "settings" || !["install", "credentials"].includes(state.setupPanel)) return;
+        state.machineError = "";
+        await Promise.all([loadMachineTokens(), loadComputers()]).catch((e) => { state.machineError = e.message; });
       }
       function syncRoute() {
         const route = location.hash.slice(1);
@@ -594,10 +643,53 @@
           state.secret = out.token;
           state.meta = { hasToken: true, prefix: out.prefix };
           state.prompt = "shown";
+          // Resetting the main token revoked every derived one.
+          state.machineTokens = [];
+          state.machineSecret = "";
         } catch (e) {
           state.prompt = null;
           state.err = e.message || String(e);
         }
+        render();
+      }
+      async function loadMachineTokens() {
+        const out = await api("/v1/hub_tokens/device");
+        state.machineTokens = Array.isArray(out.tokens) ? out.tokens : [];
+      }
+      async function createMachineToken() {
+        if (state.machineBusy) return;
+        const { label, days, replace } = state.machineForm;
+        state.machineBusy = true;
+        state.machineError = "";
+        render();
+        try {
+          const out = await api("/v1/hub_tokens/device", {
+            method: "POST",
+            body: JSON.stringify({ label, expires_in_days: Number(days), replace_devices: replace ? [replace] : [] }),
+          });
+          state.machineSecret = out.token;
+          state.machineForm = { label: "", days, replace: "" };
+          await loadMachineTokens().catch(() => {});
+        } catch (e) {
+          state.machineError = e.message || String(e);
+        }
+        state.machineBusy = false;
+        render();
+      }
+      /** An empty id revokes every machine token. */
+      async function revokeMachineToken(id) {
+        state.prompt = "revoking";
+        state.machineError = "";
+        render();
+        try {
+          await api("/v1/hub_tokens/device" + (id ? "/" + encodeURIComponent(id) : ""), { method: "DELETE" });
+          // The secret on screen may be the one that just died.
+          state.machineSecret = "";
+        } catch (e) {
+          state.machineError = e.message || String(e);
+        }
+        await Promise.all([loadMachineTokens().catch(() => {}), loadComputers().catch(() => {})]);
+        state.prompt = null;
         render();
       }
       async function loadComputers() {
@@ -651,6 +743,7 @@
         if (signedIn()) {
           try { state.meta = await api("/v1/hub_token"); } catch { state.meta = { hasToken: true, prefix: "" }; }
           state.metaReady = true;
+          try { await loadMachineTokens(); } catch (e) { state.machineError = e.message; }
           try { await loadComputers(); } catch (e) { state.computersError = e.message; }
         }
         await Promise.all([loadBlog(), loadPluginRegistry()]);
@@ -787,23 +880,71 @@
         const mcpHttp = JSON.stringify({
           mcpServers: { fleet: httpServer },
         }, null, 2);
-        const posixToken = token ? ` --token '${token}'` : "";
-        const windowsToken = token ? ` -Token '${token}'` : "";
+        // Installers only ever carry a machine token, never the main one.
+        const machineToken = state.machineSecret;
+        const posixToken = machineToken ? ` --token '${machineToken}'` : "";
+        const windowsToken = machineToken ? ` -Token '${machineToken}'` : "";
         const posix = `curl -fsSL '${base}/install.sh' | sh -s -- --hub '${base}'${posixToken} --permit ask`;
         const windows = `& ([scriptblock]::Create((irm '${base}/install.ps1'))) -Hub '${base}'${windowsToken} -Permit ask`;
         return `<div class="setup">
-          ${token ? "" : `<p class="warn" style="margin:0">${t("setupNeedsToken")}</p>`}
+          ${token || panel === "install" ? "" : `<p class="warn" style="margin:0">${t("setupNeedsToken")}</p>`}
           ${panel === "install" ? "" : `<section class="setup-section">
             <div><h3>${t("mcpTitle")}</h3><p class="muted" style="margin:6px 0 0">${t("mcpBody")}</p></div>
             ${panel === "all" ? `<div class="grid-3">${copyBlock(t("mcpStdioConfig"), mcpStdio)}${copyBlock(t("mcpHttpConfig"), mcpHttp)}${copyBlock(t("mcpSseConfig"), mcpSse)}</div>` : `<div class="fleet-protocols" aria-label="MCP">${[["http", "Streamable HTTP"], ["sse", "SSE"], ["stdio", "stdio · npx"]].map(([id, name]) => `<button type="button" data-protocol="${id}" aria-pressed="${state.mcpTransport === id}">${name}</button>`).join("")}</div>${state.mcpTransport === "sse" ? copyBlock(t("mcpSseConfig"), mcpSse) : state.mcpTransport === "stdio" ? copyBlock(t("mcpStdioConfig"), mcpStdio) : copyBlock(t("mcpHttpConfig"), mcpHttp)}`}
           </section>`}
-          ${panel === "mcp" ? "" : `<section class="setup-section">
+          ${panel === "mcp" ? "" : `${machineTokenForm()}<section class="setup-section">
             <div><h3>${t("quickTitle")}</h3><p class="muted" style="margin:6px 0 0">${t("quickBody")}</p></div>
             ${panel === "all" ? `<div class="grid-2">${copyBlock(t("posixInstall"), posix)}${copyBlock(t("windowsInstall"), windows)}</div>` : `<div class="fleet-protocols">${[["posix", "macOS / Linux / WSL"], ["windows", "Windows PowerShell"]].map(([id, name]) => `<button type="button" data-install-os="${id}" aria-pressed="${state.installOS === id}">${name}</button>`).join("")}</div>${state.installOS === "windows" ? copyBlock(t("windowsInstall"), windows) : copyBlock(t("posixInstall"), posix)}`}
-            ${token ? `<p class="warn" style="margin:0">${t("shellHistory")}</p>` : ""}
+            <p class="warn" style="margin:0">${t(machineToken ? "shellHistory" : "machineNeedsToken")}</p>
             <p class="muted" style="margin:0">${t("desktopHint")} <a class="nav-link" style="text-decoration:underline;text-underline-offset:4px" href="https://github.com/TITOCHAN2023/fleetForAgent/releases/latest" target="_blank" rel="noreferrer">${t("desktopLink")}</a></p>
           </section>`}
         </div>`;
+      }
+      function machineTokenForm() {
+        const form = state.machineForm;
+        const hasMain = Boolean(state.meta && state.meta.hasToken);
+        const off = state.machineBusy || !hasMain ? "disabled" : "";
+        const option = (value, name, current) => `<option value="${esc(value)}" ${value === current ? "selected" : ""}>${esc(name)}</option>`;
+        return `<section class="setup-section">
+          <div><h3>${t("machineTitle")}</h3><p class="muted" style="margin:6px 0 0">${t("machineBody")}</p></div>
+          ${hasMain ? "" : `<p class="warn" style="margin:0">${t("machineNeedsMain")}</p>`}
+          <form class="alias-form" id="machine-form">
+            <div class="grid-3">
+              <div class="alias-field"><label for="machine-label">${t("machineLabel")}</label><input id="machine-label" data-machine-field="label" maxlength="64" autocomplete="off" value="${esc(form.label)}" placeholder="${esc(t("machineLabelHint"))}" ${off} /></div>
+              <div class="alias-field"><label for="machine-days">${t("machineExpiry")}</label><select id="machine-days" data-machine-field="days" ${off}>${option("0", t("machineNever"), form.days)}${["30", "90"].map((days) => option(days, `${days} ${t("machineDays")}`, form.days)).join("")}</select></div>
+              <div class="alias-field"><label for="machine-replace">${t("machineReplace")}</label><select id="machine-replace" data-machine-field="replace" ${off}>${option("", t("machineReplaceNone"), form.replace)}${state.computers.map((item) => option(String(item.id), item.alias || item.name || item.id, form.replace)).join("")}</select></div>
+            </div>
+            <p class="subtle" style="margin:0">${t("machineReplaceHint")}</p>
+            ${state.machineError ? `<p class="err" role="alert" style="margin:0">${esc(state.machineError)}</p>` : ""}
+            <div class="row"><button class="btn primary" type="submit" ${off}>${t(state.machineBusy ? "machineCreating" : "machineCreate")}</button></div>
+          </form>
+          ${state.machineSecret ? `<p class="warn" style="margin:0">${t("machineReady")}</p><div class="secret"><code class="box">${esc(state.machineSecret)}</code><button class="btn" type="button" data-copy="${esc(state.machineSecret)}">${t("copy")}</button></div>` : ""}
+        </section>`;
+      }
+      function machineTokenList() {
+        const day = (at) => new Date(at).toLocaleDateString(state.locale === "zh" ? "zh-CN" : "en-CA");
+        const rows = state.machineTokens.map((item) => {
+          const machines = (item.devices || []).map((device) => `${device.alias || device.name || device.id} (${t(device.online ? "online" : "offline")})`).join(", ");
+          const facts = [
+            `${t("machineCreated")} ${day(item.createdAt)}`,
+            item.lastUsedAt ? `${t("machineUsed")} ${day(item.lastUsedAt)}` : t("machineUnused"),
+            `${t("machineExpires")} ${item.expiresAt ? day(item.expiresAt) : t("machineNever")}`,
+          ];
+          return `<div class="machine-token">
+            <div><strong>${esc(item.label || t("machineNoLabel"))}</strong> <span class="subtle" style="font-family:var(--mono)">${esc(item.prefix)}…</span>
+              <p class="subtle" style="margin:4px 0 0">${esc(facts.join(" · "))}</p>
+              ${machines ? `<p class="muted" style="margin:4px 0 0">${esc(machines)}</p>` : ""}
+              ${item.refused ? `<p class="warn" style="margin:4px 0 0">${esc(item.refused)} ${t("machineRefused")}</p>` : ""}</div>
+            <button class="btn danger" type="button" data-machine-revoke="${esc(item.id)}">${t(item.revoking ? "machineRetry" : "machineRevoke")}</button>
+          </div>`;
+        }).join("");
+        return `<section class="card" style="margin-top:16px">
+          <h3>${t("machineTitle")}</h3>
+          <p class="muted" style="margin-top:8px">${t("machineBody")}</p>
+          ${state.machineError ? `<p class="err" role="alert">${esc(state.machineError)}</p>` : ""}
+          <div style="margin-top:12px">${rows || `<p class="muted">${t("machineNone")}</p>`}</div>
+          <div class="row" style="margin-top:16px"><a class="btn" href="/#settings/install" data-go="/#settings/install">${t("machineAdd")}</a>${rows ? `<button class="btn danger" type="button" data-machine-revoke="">${t("machineRevokeAll")}</button>` : ""}</div>
+        </section>`;
       }
       function promptView() {
         if (!state.prompt) return "";
@@ -811,12 +952,18 @@
         if (state.prompt === "confirm") {
           inner = `<h3>${t("resetConfirm")}</h3><p class="muted">${t("resetConfirmBody")}</p>
             <div class="row" style="justify-content:flex-end"><button class="btn" data-prompt="close">${t("promptCancel")}</button><button class="btn danger" data-prompt="mint">${t("promptContinue")}</button></div>`;
+        } else if (state.prompt === "revoke") {
+          const all = state.revokeId ? "" : "All";
+          inner = `<h3>${t(`machineRevoke${all}Title`)}</h3><p class="muted">${t(`machineRevoke${all}Body`)}</p>
+            <div class="row" style="justify-content:flex-end"><button class="btn" data-prompt="close">${t("promptCancel")}</button><button class="btn danger" data-prompt="revoke">${t(all ? "machineRevokeAll" : "machineRevoke")}</button></div>`;
+        } else if (state.prompt === "revoking") {
+          inner = `<p class="muted">${t("machineRevoking")}</p>`;
         } else if (state.prompt === "busy") {
           inner = `<p class="muted">${t("minting")}</p>`;
         } else if (state.prompt === "shown" && state.secret) {
           inner = `<p class="warn">${t("secretOnce")}</p><div class="secret"><code class="box">${esc(state.secret)}</code><button class="btn" type="button" data-copy-secret="1">${t("copy")}</button></div>
             ${anatomyHtml(state.secret)}
-            ${readySetup(location.origin, state.secret)}
+            ${readySetup(location.origin, state.secret, "mcp")}
             <div class="row" style="justify-content:flex-end"><button class="btn primary" data-prompt="close">${t("promptClose")}</button></div>`;
         }
         return `<div class="shade" data-prompt="shade"><div class="prompt${state.prompt === "shown" ? " wide" : ""}" role="dialog" aria-modal="true">${inner}</div></div>`;
@@ -972,7 +1119,7 @@ npx -y https://fleet.ginfo.cc/fleet-tool.tgz</pre>
             ${state.meta && state.meta.hasToken ? `<span class="subtle">${t("resetHint")}</span>` : ""}
           </div>
           <p class="muted" style="margin-top:16px">${t("toolHint")}</p>
-        </section>`;
+        </section>${machineTokenList()}`;
       }
       function downloadsView() {
         const items = [
@@ -1110,7 +1257,7 @@ npx -y https://fleet.ginfo.cc/fleet-tool.tgz</pre>
         document.querySelectorAll("[data-protocol]").forEach(b => b.onclick = () => { state.mcpTransport = b.dataset.protocol; render(); });
         document.querySelectorAll("[data-install-os]").forEach(b => b.onclick = () => { state.installOS = b.dataset.installOs; render(); });
         const out = $("#out");
-        if (out) out.onclick = async () => { try { await api("/v1/logout", { method: "POST", body: "{}" }); } catch {} state.user = null; state.secret = ""; go("/"); };
+        if (out) out.onclick = async () => { try { await api("/v1/logout", { method: "POST", body: "{}" }); } catch {} state.user = null; state.secret = ""; state.machineSecret = ""; state.machineTokens = []; go("/"); };
         const mint = $("#mint");
         if (mint) mint.onclick = () => {
           if (state.meta && state.meta.hasToken) { state.prompt = "confirm"; render(); return; }
@@ -1122,7 +1269,17 @@ npx -y https://fleet.ginfo.cc/fleet-tool.tgz</pre>
             if (act === "shade" && e.target !== b) return;
             if (act === "close" || act === "shade") { state.prompt = null; render(); return; }
             if (act === "mint") void mintToken();
+            if (act === "revoke") void revokeMachineToken(state.revokeId);
           };
+        });
+        const machineForm = $("#machine-form");
+        if (machineForm) machineForm.onsubmit = (e) => { e.preventDefault(); void createMachineToken(); };
+        // Kept in state because switching the OS tab redraws the form.
+        document.querySelectorAll("[data-machine-field]").forEach((b) => b.oninput = () => { state.machineForm[b.dataset.machineField] = b.value; });
+        document.querySelectorAll("[data-machine-revoke]").forEach((b) => b.onclick = () => {
+          state.revokeId = b.dataset.machineRevoke;
+          state.prompt = "revoke";
+          render();
         });
         document.querySelectorAll("[data-copy]").forEach((b) => b.onclick = () => navigator.clipboard.writeText(b.dataset.copy));
         document.querySelectorAll("[data-copy-secret]").forEach((b) => b.onclick = () => { if (state.secret) navigator.clipboard.writeText(state.secret); });

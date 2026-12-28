@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -355,5 +356,31 @@ func TestHubWebSocketOverHTTPProxyAndFailover(t *testing.T) {
 	a2.mu.Unlock()
 	if conn2 != "online" || lastKey2 != "direct" {
 		t.Fatalf("failover result conn=%q lastRouteKey=%q, want online / direct", conn2, lastKey2)
+	}
+}
+
+func TestExplainRefusalShowsTheHubReasonForAConflict(t *testing.T) {
+	dialErr := errors.New("got 409")
+	refuse := func(status int, body string) string {
+		res := &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}
+		return explainRefusal(res, dialErr).Error()
+	}
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, `{"error":"DEVICE_BOUND: pick this machine"}`)
+	}))
+	defer hub.Close()
+	_, res, err := websocket.Dial(context.Background(), hub.URL, nil)
+	if got := explainRefusal(res, err).Error(); !strings.Contains(got, "DEVICE_BOUND: pick this machine") {
+		t.Fatalf("reason lost: %q", got)
+	}
+	for _, got := range []string{
+		refuse(409, "<html>proxy</html>"),
+		refuse(502, `{"error":"busy"}`),
+		explainRefusal(nil, dialErr).Error(),
+	} {
+		if got != dialErr.Error() {
+			t.Fatalf("unexpected rewrite: %q", got)
+		}
 	}
 }

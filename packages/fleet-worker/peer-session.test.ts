@@ -1636,7 +1636,7 @@ test("Worker scopes every Fleet-OAEP device listing to the resolved account", as
         request.method === "POST" ? await request.json().catch(() => undefined) : undefined;
       requests.push({ url: `${url.pathname}${url.search}`, body });
       if (url.pathname === "/resolve-wrap") {
-        return Response.json({ id: "account-a", kid: "kid-a" });
+        return Response.json({ id: "account-a", kid: "kid-a", role: "owner" });
       }
       if (url.pathname === "/validate-mcp") return Response.json({ ok: true });
       if (url.pathname === "/list") return Response.json({ computers: [] });
@@ -1673,7 +1673,7 @@ test("Worker resolves an account alias to the immutable id before dispatching", 
     fetch: async (request: Request) => {
       const url = new URL(request.url);
       if (url.pathname === "/resolve-wrap") {
-        return Response.json({ id: "account-a", kid: "kid-a" });
+        return Response.json({ id: "account-a", kid: "kid-a", role: "owner" });
       }
       if (url.pathname === "/validate-mcp") return Response.json({ ok: true });
       if (url.pathname === "/resolve-device") {
@@ -1730,7 +1730,7 @@ test("Worker binds alias changes to the authenticated account", async () => {
     fetch: async (request: Request) => {
       const url = new URL(request.url);
       if (url.pathname === "/resolve-wrap") {
-        return Response.json({ id: "account-a", kid: "kid-a" });
+        return Response.json({ id: "account-a", kid: "kid-a", role: "owner" });
       }
       if (url.pathname === "/validate-mcp") return Response.json({ ok: true });
       if (url.pathname === "/set-alias") {
@@ -1775,7 +1775,7 @@ test("a delayed old-token body is revalidated after reset before device dispatch
       const url = new URL(request.url);
       if (url.pathname === "/resolve-wrap") {
         noteResolved();
-        return Response.json({ id: "account-a", kid: "kid-old" });
+        return Response.json({ id: "account-a", kid: "kid-old", role: "owner" });
       }
       if (url.pathname === "/validate-mcp") {
         const body = (await request.json()) as { id?: string; kid?: string };
@@ -2956,6 +2956,7 @@ async function seedFleetUser(state: ReturnType<typeof fakeState>, kid: string) {
     pass: "pass",
     tokenHash: `hash-${kid}`,
     kid,
+    priv: "unused",
   });
 }
 
@@ -3176,7 +3177,7 @@ test("public control and MCP body limits return 413 before dispatch, not a swall
   const env = {
     FLEET: { idFromName: () => "fleet", get: () => ({ fetch: async (request: Request) => {
       const path = new URL(request.url).pathname;
-      if (path === "/resolve-bearer" || path === "/resolve-wrap") return Response.json({ id: "account-a", kid: "kid-a" });
+      if (path === "/resolve-bearer" || path === "/resolve-wrap") return Response.json({ id: "account-a", kid: "kid-a", role: "owner" });
       downstream += 1;
       throw new Error("oversized bodies must not dispatch or revalidate");
     } }) },
@@ -3316,7 +3317,7 @@ test("MCP slow HTTP and SSE bodies cannot retain authority across a token reset"
         const path = new URL(request.url).pathname;
         if (path === "/resolve-bearer") {
           markAuthenticated();
-          return revoked ? Response.json({ error: "Hub token was reset" }, { status: 401 }) : Response.json({ id: "account-a", kid: "kid-a" });
+          return revoked ? Response.json({ error: "Hub token was reset" }, { status: 401 }) : Response.json({ id: "account-a", kid: "kid-a", role: "owner" });
         }
         if (path === "/validate-mcp" && revoked) return Response.json({ error: "Hub token was reset" }, { status: 401 });
         return base.FLEET.get().fetch(request);

@@ -14,6 +14,8 @@ export type DeviceTokenRow = {
   lastUsedAt: number;
   /** Existing device ids this token may take over, each once. */
   replaceDevices: string[];
+  /** Last device id refused because another token holds it. Shown to the owner. */
+  refusedDevice?: string;
   revokedAt?: number;
 };
 
@@ -44,5 +46,11 @@ export function parseDeviceTokenRequest(
   | { ok: true; label: string; expiresAt: number; replaceDevices: string[] };
 export function publicDeviceToken(
   row: DeviceTokenRow,
-  devices?: Array<{ id: string; alias?: string; name?: string; online?: boolean }>,
+  accountDevices?: Array<{
+    id: string;
+    kid?: string;
+    alias?: string;
+    name?: string;
+    online?: boolean;
+  }>,
 ): Record<string, unknown>;

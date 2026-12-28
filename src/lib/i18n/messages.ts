@@ -105,6 +105,7 @@ export const messages = {
     "machine.used": "Last connected",
     "machine.unused": "Never used",
     "machine.expires": "Expires",
+    "machine.refused": "was refused: it is bound to another token. Create a new token with this machine selected under Use for.",
     "machine.revoke": "Revoke",
     "machine.revokeAll": "Revoke all",
     "machine.revokeTitle": "Revoke this machine token?",
@@ -199,7 +200,7 @@ export const messages = {
     "lab.run": "Run full suite",
 
     "agent.title": "This machine",
-    "agent.body": "Paste this site's origin and your Hub token. The Sandbox only dials out.",
+    "agent.body": "Paste this site's origin and a machine token. The Sandbox only dials out.",
     "agent.allow": "Allow this computer to run",
     "agent.domain": "Hub address",
     "agent.connect": "Connect",
@@ -260,7 +261,7 @@ export const messages = {
     "rel.checksumsHint": "SHA256 of every installer in this release.",
 
     "join.code": "One-time join code",
-    "join.codeBody": "Lab simulation only. Real machines use the Hub URL and account token.",
+    "join.codeBody": "Lab simulation only. Real machines use the Hub URL and a machine token.",
     "join.gen": "Generate code",
     "join.valid": "valid",
     "join.used": "used",
@@ -276,7 +277,7 @@ export const messages = {
     "join.codeToast": "Join code {code}",
 
     "tools.title": "An agent only sees these tools",
-    "tools.body": "Install fleet-tool with FLEET_URL (this site) and FLEET_TOKEN. Same pair the Sandbox uses. Run is fire-and-forget; read_screen is a snapshot. No IPs.",
+    "tools.body": "Install fleet-tool with FLEET_URL (this site) and FLEET_TOKEN (the main token; machine tokens only connect a Sandbox). Run is fire-and-forget; read_screen is a snapshot. No IPs.",
     "tools.list": "list_computers returns",
 
     "spec.link": "How it connects",
@@ -286,11 +287,11 @@ export const messages = {
     "spec.sec": "Security",
     "spec.secBody": "The public Hub uses per-account flt_1 credentials and Fleet-OAEP device authentication. TLS protects transport; the Hub sees relayed content. Machine permissions still govern execution. A token reset revokes connected clients.",
     "spec.fleet": "Fleet",
-    "spec.fleetBody": "The application sets no machine-count cap. Real devices enroll with the Hub URL and account token. The Lab's join codes and fake machines are simulation features.",
+    "spec.fleetBody": "The application sets no machine-count cap. Real devices enroll with the Hub URL and a machine token. The Lab's join codes and fake machines are simulation features.",
     "spec.pod": "Isolated pods",
     "spec.podBody": "The Lab models isolated devices; it is not evidence of real networking or containment. Validate real behavior with the isolated intranet/VM test suites.",
     "spec.deploy": "Deploy",
-    "spec.deployBody": "This website is the hub. Log in, generate a token, paste the origin + token into the Sandbox and fleet-tool. Lab still uses in-memory envelopes.",
+    "spec.deployBody": "This website is the hub. Log in, give fleet-tool the main token and each Sandbox a machine token, both with this origin. Lab still uses in-memory envelopes.",
 
     "toast.runFail": "Run failed",
 
@@ -314,7 +315,7 @@ export const messages = {
     "guide.s2LinuxBody": "Extract fleet-agent-linux-amd64.tar.gz and run ./fleet-agent. The tarball also has fleet (same binary). No settings page — set FLEET_URL and FLEET_TOKEN, or use the CLI. Tray is optional (GNOME needs AppIndicator).",
     "guide.s2Cli": "CLI (every OS)",
     "guide.s2CliBody": "Commands talk to the local Sandbox at 127.0.0.1:17890. After a GUI install, fleet is not on PATH. Use the invocations below. fleet install is required before a bare fleet command — macOS often needs sudo; Windows only copies to %LOCALAPPDATA%\\Fleet, so add that folder to PATH. If the Sandbox is already running, CLI and UI share one state. Do not edit ~/.fleet-agent/config.json while it runs.",
-    "guide.s2Ui": "On Mac / Windows settings: turn on “Allow this computer to run”, paste the hub origin and token, connect, then pick Off / Ask at the machine / Allow all.",
+    "guide.s2Ui": "On Mac / Windows settings: turn on “Allow this computer to run”, paste the hub origin and a machine token from Settings, connect, then pick Off / Ask at the machine / Allow all.",
     "guide.s3": "3. Configure MCP in Cursor",
     "guide.s3Body": "Settings offers Streamable HTTP, classic SSE and local stdio MCP configurations. stdio runs npx -y https://fleet.ginfo.cc/fleet-tool.tgz with FLEET_URL and FLEET_TOKEN. Remote MCP must send Authorization on every request.",
     "guide.s3Clone": "Node 18+. No repo clone — npx installs the tool from https://fleet.ginfo.cc/fleet-tool.tgz.",
@@ -459,6 +460,7 @@ export const messages = {
     "machine.used": "最近连接",
     "machine.unused": "未使用",
     "machine.expires": "到期",
+    "machine.refused": "连接被拒绝：它还绑定着另一把 token。请重新生成一把，并在“用于已有机器”选中它。",
     "machine.revoke": "撤销",
     "machine.revokeAll": "全部撤销",
     "machine.revokeTitle": "撤销这把机器 token？",
@@ -553,7 +555,7 @@ export const messages = {
     "lab.run": "跑完整验证",
 
     "agent.title": "本机 Sandbox",
-    "agent.body": "填本站地址和 Hub token，Sandbox 会主动连出去。不需要入站端口。",
+    "agent.body": "填本站地址和机器 token，Sandbox 会主动连出去。不需要入站端口。",
     "agent.allow": "允许在这台电脑上运行",
     "agent.domain": "中枢地址",
     "agent.connect": "连接",
@@ -614,7 +616,7 @@ export const messages = {
     "rel.checksumsHint": "本版本每个安装包的 SHA256。",
 
     "join.code": "一次性接入码",
-    "join.codeBody": "仅用于实验室模拟。真机使用中枢地址和账号 Token。",
+    "join.codeBody": "仅用于实验室模拟。真机使用中枢地址和机器 token。",
     "join.gen": "生成接入码",
     "join.valid": "有效",
     "join.used": "已用",
@@ -630,7 +632,7 @@ export const messages = {
     "join.codeToast": "接入码 {code}",
 
     "tools.title": "Agent 只能用到这几个工具",
-    "tools.body": "安装 fleet-tool：FLEET_URL 填本站，FLEET_TOKEN 填 Hub token，和 Sandbox 用同一对。run 发完就返回；read_screen 只是张快照。不涉及 IP。",
+    "tools.body": "安装 fleet-tool：FLEET_URL 填本站，FLEET_TOKEN 填主 token（机器 token 只能连接 Sandbox）。run 发完就返回；read_screen 只是张快照。不涉及 IP。",
     "tools.list": "list_computers 现在返回",
 
     "spec.link": "怎么连",
@@ -640,11 +642,11 @@ export const messages = {
     "spec.sec": "安全",
     "spec.secBody": "公共 Hub 使用账号独立的 flt_1 凭据，设备通过 Fleet-OAEP 认证。TLS 保护传输，中枢仍能看到转发内容。机器侧权限决定是否执行，重置 Token 会撤销已连接客户端。",
     "spec.fleet": "舰队",
-    "spec.fleetBody": "应用不设置机器数量上限。真机使用中枢地址和账号 Token 接入。实验室的接入码和假机器属于模拟功能。",
+    "spec.fleetBody": "应用不设置机器数量上限。真机使用中枢地址和机器 token 接入。实验室的接入码和假机器属于模拟功能。",
     "spec.pod": "隔离 Pod",
     "spec.podBody": "实验室模拟隔离设备，不能证明真实网络或隔离能力。真实行为需要在独立内网或虚拟机测试组中验证。",
     "spec.deploy": "部署",
-    "spec.deployBody": "这个网站就是中枢。登录后生成 token，把本站地址和 token 填进 Sandbox 和 fleet-tool。实验室仍走内存模拟。",
+    "spec.deployBody": "这个网站就是中枢。登录后，主 token 填进 fleet-tool，机器 token 填进各台 Sandbox，地址都用本站。实验室仍走内存模拟。",
 
     "toast.runFail": "运行失败",
 
@@ -668,7 +670,7 @@ export const messages = {
     "guide.s2LinuxBody": "解压 fleet-agent-linux-amd64.tar.gz，运行 ./fleet-agent。包里同时有 fleet（同一个文件）。没有设置页：设 FLEET_URL 和 FLEET_TOKEN，或用命令行。托盘可选（GNOME 需要 AppIndicator）。",
     "guide.s2Cli": "命令行（三端相同）",
     "guide.s2CliBody": "命令都走本机 127.0.0.1:17890。图形界面装完后，PATH 里没有 fleet，请用下面各系统的调用方式。想直接敲 fleet，要先跑 fleet install：macOS 常需要 sudo；Windows 只拷到 %LOCALAPPDATA%\\Fleet，还要把这个目录加进 PATH。Sandbox 在跑的时候，CLI 和界面共用一份状态，运行中不要手改 ~/.fleet-agent/config.json。",
-    "guide.s2Ui": "Mac / Windows 设置页：打开「允许在这台电脑上运行」，填中枢地址和 token，点连接，再选停用 / 需当面同意 / 自动执行。",
+    "guide.s2Ui": "Mac / Windows 设置页：打开「允许在这台电脑上运行」，填中枢地址和设置页生成的机器 token，点连接，再选停用 / 需当面同意 / 自动执行。",
     "guide.s3": "3. 在 Cursor 里配置 MCP",
     "guide.s3Body": "设置页提供 Streamable HTTP、经典 SSE 和本地 stdio MCP 配置。stdio 运行 npx -y https://fleet.ginfo.cc/fleet-tool.tgz，使用 FLEET_URL 与 FLEET_TOKEN。远程 MCP 每次请求都必须发送 Authorization。",
     "guide.s3Clone": "需要 Node 18+。不用克隆仓库，npx 会从 https://fleet.ginfo.cc/fleet-tool.tgz 安装。",

@@ -30,6 +30,8 @@ import {
 import { setDeviceAliasForUser } from "./device-alias.server";
 import { bindDevice, findHubKey, type HubKey } from "./device-tokens.server";
 import {
+  DEVICE_BOUND,
+  DEVICE_BOUND_CODE,
   DEVICE_TOKEN_CODE,
   DEVICE_TOKEN_DENIED,
 } from "../../../packages/fleet-worker/src/device-tokens.mjs";
@@ -530,9 +532,16 @@ export async function handleHubUpgrade(req: IncomingMessage, socket: Duplex, hea
     return true;
   }
 
-  if ((await stolenDevice(userId, deviceId)) || !(await bindDevice(key, deviceId))) {
-    socket.write("HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n");
-    socket.destroy();
+  const conflict = (await stolenDevice(userId, deviceId))
+    ? { error: "taken" }
+    : !(await bindDevice(key, deviceId)) && { error: DEVICE_BOUND, code: DEVICE_BOUND_CODE };
+  if (conflict) {
+    // The agent shows this reason to the person at the machine.
+    const body = JSON.stringify(conflict);
+    socket.end(
+      "HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Type: application/json\r\n" +
+        `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+    );
     return true;
   }
 

@@ -10,6 +10,8 @@ create table if not exists hub_device_tokens (
   token_prefix text not null,
   label text not null default '',
   replace_devices text not null default '[]',
+  -- Last device id refused because another token holds it. Shown to the owner.
+  refused_device text,
   created_at timestamptz not null default now(),
   expires_at timestamptz,
   last_used_at timestamptz

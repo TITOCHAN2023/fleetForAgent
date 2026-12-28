@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { getHubTokenMeta, issueHubToken } from "@/lib/fleet/token-actions";
 import { inspectTokenV1 } from "@/lib/fleet/token";
 import { MachineTokens } from "@/components/machine-tokens";
+import { SecretBox } from "@/components/secret-box";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/lib/i18n/use-i18n";
 
@@ -243,20 +244,7 @@ export function HubAccess() {
           {secret ? (
             <div className="grid gap-2">
               <p className="text-sm text-warn">{t("hub.secretOnce")}</p>
-              <div className="flex gap-2">
-                <code className="flex-1 break-all rounded-md border border-border bg-elevated px-3 py-2 font-mono text-xs">
-                  {secret}
-                </code>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => {
-                    void copy(secret).then(() => toast.message(t("hub.copied")));
-                  }}
-                >
-                  {t("hub.copy")}
-                </Button>
-              </div>
+              <SecretBox value={secret} />
             </div>
           ) : (
             <p className="font-mono text-sm text-muted">
@@ -318,18 +306,7 @@ export function HubAccess() {
             {prompt === "shown" && secret ? (
               <div className="grid gap-4">
                 <p className="text-sm text-warn">{t("hub.secretOnce")}</p>
-                <code className="block max-h-40 overflow-auto break-all rounded-md border border-border bg-elevated px-3 py-2 font-mono text-xs">
-                  {secret}
-                </code>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => {
-                    void copy(secret).then(() => toast.message(t("hub.copied")));
-                  }}
-                >
-                  {t("hub.copy")}
-                </Button>
+                <SecretBox value={secret} />
                 <Anatomy token={secret} />
                 {origin ? <ReadySetup origin={origin} token={secret} /> : null}
                 <div className="flex justify-end">

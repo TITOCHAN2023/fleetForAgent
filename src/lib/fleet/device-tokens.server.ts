@@ -24,6 +24,8 @@ export type MachineToken = {
   expiresAt: string;
   lastUsedAt: string;
   devices: string[];
+  /** Machine this token could not connect because another token holds it. */
+  refused: string;
 };
 
 /** The live key with this id. Revoked, expired and orphaned keys are not found. */
@@ -60,36 +62,47 @@ export async function findHubKey(kid: string): Promise<HubKey | null> {
  */
 export async function bindDevice(key: HubKey, deviceId: string): Promise<boolean> {
   const sql = await getSql();
-  const found = await sql<{ kid: string | null }>`
+  const rows = await sql<{ kid: string | null }>`
     select kid from devices where id = ${deviceId} and user_id = ${key.userId}
   `;
-  const prev = found[0];
-  let replace: string[] = [];
-  if (key.role === "device") {
-    const rows = await sql<{ replace_devices: string }>`
-      select replace_devices from hub_device_tokens where kid = ${key.kid}
-    `;
-    replace = JSON.parse(rows[0]?.replace_devices ?? "[]") as string[];
-    if (prev && prev.kid !== key.kid && !replace.includes(deviceId)) {
-      if (!prev.kid || (await findHubKey(prev.kid))) return false;
-    }
+  const bound = rows[0];
+  if (key.role === "device" && !(await claimForMachineToken(key, deviceId, bound))) return false;
+  if (!bound) return true;
+  // Lose the race rather than overwrite a key that connected meanwhile.
+  const updated = await sql`
+    update devices set kid = ${key.kid}
+    where id = ${deviceId} and user_id = ${key.userId} and kid is not distinct from ${bound.kid}
+    returning id
+  `;
+  return updated.length > 0;
+}
+
+/** Use the token's right to this id, or record the refusal for its owner. */
+async function claimForMachineToken(
+  key: HubKey,
+  deviceId: string,
+  bound: { kid: string | null } | undefined,
+): Promise<boolean> {
+  const sql = await getSql();
+  const rows = await sql<{ replace_devices: string }>`
+    select replace_devices from hub_device_tokens where kid = ${key.kid}
+  `;
+  const replace = JSON.parse(rows[0]?.replace_devices ?? "[]") as string[];
+  const allowed =
+    !bound ||
+    bound.kid === key.kid ||
+    replace.includes(deviceId) ||
+    (bound.kid !== null && !(await findHubKey(bound.kid)));
+  if (!allowed) {
+    await sql`update hub_device_tokens set refused_device = ${deviceId} where kid = ${key.kid}`;
+    return false;
   }
-  if (prev) {
-    // Lose the race rather than overwrite a key that connected meanwhile.
-    const bound = await sql`
-      update devices set kid = ${key.kid}
-      where id = ${deviceId} and user_id = ${key.userId} and kid is not distinct from ${prev.kid}
-      returning id
-    `;
-    if (bound.length === 0) return false;
-  }
-  if (key.role === "device") {
-    const left = JSON.stringify(replace.filter((id) => id !== deviceId));
-    await sql`
-      update hub_device_tokens set last_used_at = now(), replace_devices = ${left}
-      where kid = ${key.kid}
-    `;
-  }
+  await sql`
+    update hub_device_tokens
+    set last_used_at = now(), refused_device = null,
+        replace_devices = ${JSON.stringify(replace.filter((id) => id !== deviceId))}
+    where kid = ${key.kid}
+  `;
   return true;
 }
 
@@ -102,16 +115,17 @@ export async function listMachineTokens(userId: string): Promise<MachineToken[]>
     created_at: string | Date;
     expires_at: string | Date | null;
     last_used_at: string | Date | null;
+    refused_device: string | null;
   }>`
-    select d.kid, d.label, d.token_prefix, d.created_at, d.expires_at, d.last_used_at
+    select d.kid, d.label, d.token_prefix, d.created_at, d.expires_at, d.last_used_at,
+           d.refused_device
     from hub_device_tokens d
     join hub_tokens t on t.user_id = d.user_id and t.kid = d.parent_kid
     where d.user_id = ${userId} and (d.expires_at is null or d.expires_at > now())
     order by d.created_at asc
   `;
-  const devices = await sql<{ kid: string; label: string }>`
-    select kid, coalesce(alias, name) as label from devices
-    where user_id = ${userId} and kid is not null
+  const devices = await sql<{ id: string; kid: string | null; label: string }>`
+    select id, kid, coalesce(alias, name) as label from devices where user_id = ${userId}
   `;
   const iso = (value: string | Date | null) => (value ? new Date(value).toISOString() : "");
   return rows.map((row) => ({
@@ -122,6 +136,7 @@ export async function listMachineTokens(userId: string): Promise<MachineToken[]>
     expiresAt: iso(row.expires_at),
     lastUsedAt: iso(row.last_used_at),
     devices: devices.filter((device) => device.kid === row.kid).map((device) => device.label),
+    refused: devices.find((device) => device.id === row.refused_device)?.label ?? "",
   }));
 }
 

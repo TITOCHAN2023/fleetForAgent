@@ -28,6 +28,7 @@ test('App machine tokens connect a Sandbox and nothing else', { timeout: 90000 }
     resolve: { alias: { '@': resolve('src') } }, server: { middlewareMode: true, watch: null, ws: false }, logLevel: 'error' });
   let db;
   const sockets = [];
+  let lastRefusal = '';
   t.after(async () => {
     for (const ws of sockets) ws.terminate();
     // Each close still writes "offline". Let those finish before the database goes.
@@ -64,7 +65,8 @@ test('App machine tokens connect a Sandbox and nothing else', { timeout: 90000 }
     sockets.push(ws);
     return new Promise((done, fail) => {
       ws.once('message', () => done(ws));
-      ws.once('unexpected-response', (_, res) => { res.resume(); done(res.statusCode); ws.terminate(); });
+      ws.once('unexpected-response', async (_, res) => {
+        lastRefusal = Buffer.concat(await res.toArray()).toString(); done(res.statusCode); ws.terminate(); });
       ws.on('error', () => {}); setTimeout(() => fail(new Error('no answer for ' + id)), 5000).unref();
     });
   };
@@ -96,6 +98,9 @@ test('App machine tokens connect a Sandbox and nothing else', { timeout: 90000 }
     assert.ok(await connect(main, 'mac') instanceof WebSocket);
     assert.equal((await (await post(main, '/v1/list_computers')).json()).computers.length, 2);
     for (const id of ['nas', 'mac']) assert.equal(await connect(pi.token, id), 409, id);
+    const refused = async () => (await tokens.listMachineTokens(user)).find((row) => row.id === pi.id).refused;
+    assert.equal(await refused(), 'mac', 'the owner can see which machine was refused');
+    assert.match(lastRefusal, /DEVICE_BOUND/, 'and the agent receives the reason');
     assert.equal(socket.readyState, WebSocket.OPEN);
     const moved = await derive({ replace_devices: ['mac'] });
     assert.ok(await connect(moved.token, 'mac') instanceof WebSocket);
@@ -105,6 +110,7 @@ test('App machine tokens connect a Sandbox and nothing else', { timeout: 90000 }
 
   await t.test('revoking disconnects only that key and frees its id', async () => {
     const other = await connect(pi.token, 'pi');
+    assert.equal((await tokens.listMachineTokens(user)).find((row) => row.id === pi.id).refused, '');
     const socket = await connect(nas.token, 'nas');
     const gone = closed(socket);
     assert.deepEqual(await tokens.revokeMachineTokens(user, nas.id), { revoked: 1 });

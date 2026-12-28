@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
+import { SecretBox } from "@/components/secret-box";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { getMachineTokens, issueMachineToken, revokeMachineToken } from "@/lib/fleet/token-actions";
@@ -117,9 +118,7 @@ export function MachineTokens({
       {secret && (
         <div className="grid gap-2">
           <p className="text-sm text-warn">{t("machine.ready")}</p>
-          <code className="max-h-40 overflow-auto break-all rounded-md border border-border bg-elevated px-3 py-2 font-mono text-xs">
-            {secret}
-          </code>
+          <SecretBox value={secret} />
         </div>
       )}
 
@@ -144,6 +143,11 @@ export function MachineTokens({
               </p>
               {item.devices.length > 0 && (
                 <p className="text-sm text-muted">{item.devices.join(", ")}</p>
+              )}
+              {item.refused && (
+                <p className="text-sm text-warn">
+                  {item.refused} {t("machine.refused")}
+                </p>
               )}
             </div>
             <Button

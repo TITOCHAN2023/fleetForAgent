@@ -30,6 +30,7 @@ import {
 import { createRtcManager } from "./rtc.mjs";
 import { createFileTransferManager } from "./file-transfer-rtc.mjs";
 import { startAndWaitFileTransfer } from "./file-transfer-cli.mjs";
+import { createPortForwarder } from "./port-forward.mjs";
 import { McpStdioCallManager } from "./mcp-protocol.mjs";
 import { openRecovery } from "./recovery.mjs";
 import { createRoomTools } from "./room-client.mjs";
@@ -237,7 +238,39 @@ async function cli(args) {
     console.log(JSON.stringify(await fileTransferManager.cancel(a), null, 2));
     return;
   }
-  throw new Error("commands: list | run | result | screen | send-file | receive-file | transfer-file | transfer-status | transfer-cancel");
+  if (cmd === "forward-port") {
+    const [remotePort, localPort] = rest;
+    if (!a || !remotePort) throw new Error("usage: forward-port <device_id> <remote_port> [local_port]");
+    await runPortForwardCLI({ deviceId: a, remotePort, localPort });
+    return;
+  }
+  throw new Error("commands: list | run | result | screen | send-file | receive-file | transfer-file | transfer-status | transfer-cancel | forward-port");
+}
+
+async function runPortForwardCLI(input) {
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  const forwarder = createPortForwarder({
+    hubPost: (path, body, options) => rawHubRpc(path, body, { timed: false, ...options }),
+    token,
+    operatorId: operatorFingerprint,
+    verifyTokenV1,
+    verifyFleetStatement,
+    hubOrigin: url,
+    authorization: async (options) => (await hubHeaders(options)).authorization,
+  });
+  try {
+    await forwarder.run(input, {
+      signal: controller.signal,
+      onEvent: (value) => process.stderr.write(`${JSON.stringify(value)}\n`),
+    });
+  } finally {
+    process.removeListener("SIGINT", stop);
+    process.removeListener("SIGTERM", stop);
+    await forwarder.shutdown();
+  }
 }
 
 async function runFileTransferCLI(input) {

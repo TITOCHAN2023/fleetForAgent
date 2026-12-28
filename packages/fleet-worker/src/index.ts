@@ -547,11 +547,13 @@ type TokenRole = "owner" | "device";
 
 type Actor = { id: string; email?: string; kid?: string; role?: TokenRole; banned?: boolean };
 
-type TokenKey = { kid: string; pub?: string; priv?: string; tokenHash: string };
+type TokenKey = { kid: string; pub?: string; priv: string; tokenHash: string };
 
 type Principal =
   | { ok: true; user: UserRow; role: TokenRole; key: TokenKey; token?: DeviceTokenRow }
-  | { ok: false; banned: boolean };
+  | KeyRefusal;
+
+type KeyRefusal = { ok: false; status: number; error: string };
 
 type UserRow = {
   id: string;
@@ -1468,6 +1470,19 @@ async function authRevokedNotice(kid: string, priv: string): Promise<RevocationN
   return { kid, statement };
 }
 
+const KEY_REVOKED: KeyRefusal = {
+  ok: false,
+  status: 401,
+  error: "Hub token was reset or revoked",
+};
+
+/** Agents stop retrying a dead key on HIGH_SEC, but not on a ban. */
+function refuseKey(refusal: KeyRefusal): Response {
+  return refusal.status === 403
+    ? json({ error: refusal.error }, 403)
+    : highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
+}
+
 function deviceTokenNotice(row: DeviceTokenRow): Promise<RevocationNotice> {
   return authRevokedNotice(row.kid, row.priv);
 }
@@ -1808,8 +1823,7 @@ export class FleetDO implements DurableObject {
     kid: string,
     userId?: string,
   ): Promise<Principal> {
-    const none = { ok: false as const, banned: false };
-    if (!kid) return none;
+    if (!kid) return KEY_REVOKED;
     let token: DeviceTokenRow | undefined;
     let id = userId || (await storage.get<string>(`kid:${kid}`));
     if (!id) {
@@ -1818,16 +1832,18 @@ export class FleetDO implements DurableObject {
     }
     const email = id ? await storage.get<string>(`id:${id}`) : undefined;
     const user = email ? await storage.get<UserRow>(`u:${email}`) : undefined;
-    if (!user || user.id !== id) return none;
-    if (rejectIfBanned(user)) return { ok: false, banned: true };
+    if (!user || user.id !== id) return KEY_REVOKED;
+    const banned = rejectIfBanned(user);
+    if (banned) return { ok: false, ...banned };
     // Checking the main key also covers tokens derived from it mid-reset.
-    if (!user.kid || !user.tokenHash || (await storage.get(`revoked:${user.kid}`))) return none;
+    if (!user.kid || !user.priv || !user.tokenHash) return KEY_REVOKED;
+    if (await storage.get(`revoked:${user.kid}`)) return KEY_REVOKED;
     if (user.kid === kid) {
       const key = { kid, pub: user.pub, priv: user.priv, tokenHash: user.tokenHash };
       return { ok: true, user, role: "owner", key };
     }
     token ??= await storage.get<DeviceTokenRow>(deviceTokenKey(kid));
-    if (!deviceTokenLive(token, user.kid) || token.userId !== user.id) return none;
+    if (!deviceTokenLive(token, user.kid) || token.userId !== user.id) return KEY_REVOKED;
     return { ok: true, user, role: "device", key: token, token };
   }
 
@@ -1974,11 +1990,7 @@ export class FleetDO implements DurableObject {
     }
     const result = await this.ctx.storage.transaction(async (txn) => {
       const actor = await this.principal(txn, kid, row.userId);
-      if (!actor.ok) {
-        return actor.banned
-          ? { ok: false as const, status: 403, error: "banned" }
-          : { ok: false as const, status: 401, error: "Hub token was reset or revoked" };
-      }
+      if (!actor.ok) return actor;
       const { token } = actor;
       if (token && !(await this.mayBindDevice(txn, row.id, token))) {
         // The agent keeps retrying, so write only what is new.
@@ -2027,11 +2039,7 @@ export class FleetDO implements DurableObject {
     }
     const result = await this.ctx.storage.transaction(async (txn) => {
       const actor = await this.principal(txn, kid, row.userId);
-      if (!actor.ok) {
-        return actor.banned
-          ? { ok: false as const, status: 403, error: "banned" }
-          : { ok: false as const, status: 401, error: "Hub token was reset or revoked" };
-      }
+      if (!actor.ok) return actor;
       const current = await txn.get<DeviceRow>(deviceCatalogKey(row.id));
       if (!current || current.userId !== row.userId) {
         return { ok: false as const, status: 404, error: "not found" };
@@ -2227,8 +2235,7 @@ export class FleetDO implements DurableObject {
     const origin = hubOrigin(aud);
     if (!kid || !origin) return highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
     const actor = await this.principal(this.ctx.storage, kid);
-    if (!actor.ok && actor.banned) return json({ error: "banned" }, 403);
-    if (!actor.ok || !actor.key.priv) return highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
+    if (!actor.ok) return refuseKey(actor);
     const { user, key } = actor;
     const nonce = [...crypto.getRandomValues(new Uint8Array(32))]
       .map((b) => b.toString(16).padStart(2, "0"))
@@ -2239,7 +2246,7 @@ export class FleetDO implements DurableObject {
     await Promise.all(dropped.map((n) => this.ctx.storage.delete(`chal:${n}`)));
     await this.ctx.storage.put(`chal:${nonce}`, { kid, userId: user.id, exp });
     await this.ctx.storage.put(`chals:${kid}`, list);
-    const sig = await signChallenge({ privatePkcs8B64: key.priv!, aud: origin, kid, nonce });
+    const sig = await signChallenge({ privatePkcs8B64: key.priv, aud: origin, kid, nonce });
     if (!(await this.principal(this.ctx.storage, kid)).ok)
       return highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
     return json({ nonce, kid, aud: origin, exp, sig });
@@ -2248,12 +2255,11 @@ export class FleetDO implements DurableObject {
   async resolveWrap(kid: string, wrap: string): Promise<Response> {
     if (!kid || !wrap) return highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
     const actor = await this.principal(this.ctx.storage, kid);
-    if (!actor.ok && actor.banned) return json({ error: "banned" }, 403);
-    if (!actor.ok || !actor.key.priv) return highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
+    if (!actor.ok) return refuseKey(actor);
     const { user, key } = actor;
     let opened: { sec: string; nonce: string };
     try {
-      opened = await unwrapAuth({ privatePkcs8B64: key.priv!, wrapB64: wrap });
+      opened = await unwrapAuth({ privatePkcs8B64: key.priv, wrapB64: wrap });
     } catch {
       return highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
     }
@@ -2283,8 +2289,8 @@ export class FleetDO implements DurableObject {
     if (claims.aud !== origin) return highSecJson(audMismatch(claims.aud, origin), 401);
     const hash = await hashHubToken(claims.sec);
     const actor = await this.principal(this.ctx.storage, claims.kid);
-    if (!actor.ok && actor.banned) return json({ error: "banned" }, 403);
-    if (!actor.ok || actor.key.pub !== claims.pub || actor.key.tokenHash !== hash) {
+    if (!actor.ok) return refuseKey(actor);
+    if (actor.key.pub !== claims.pub || actor.key.tokenHash !== hash) {
       return highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
     }
     // Bearer is the MCP transport, which is control access.
@@ -2355,9 +2361,7 @@ export class FleetDO implements DurableObject {
     // Each side verifies the ticket with its own token, so a machine on a
     // derived token needs the same statement under its own key.
     const device = await this.principal(this.ctx.storage, deviceKid, userId);
-    if (!device.ok || !device.key.priv) {
-      return json({ error: "Hub token was reset or revoked" }, 401);
-    }
+    if (!device.ok) return json({ error: device.error }, device.status);
     return json({
       statement: ticket,
       device_statement: await signFleetStatement({
@@ -2391,9 +2395,7 @@ export class FleetDO implements DurableObject {
         const kid = record.endpointKids?.[side];
         if (!kid || kid === record.kid) continue;
         const device = await this.principal(this.ctx.storage, kid, record.userId);
-        if (!device.ok || !device.key.priv) {
-          return json({ error: "Hub token was reset or revoked" }, 401);
-        }
+        if (!device.ok) return json({ error: device.error }, device.status);
         statements[side] = await signFleetStatement({
           privatePkcs8B64: device.key.priv,
           statement: { ...statement, kid },

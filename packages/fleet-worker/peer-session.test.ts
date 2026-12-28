@@ -2956,6 +2956,7 @@ async function seedFleetUser(state: ReturnType<typeof fakeState>, kid: string) {
     pass: "pass",
     tokenHash: `hash-${kid}`,
     kid,
+    priv: "unused",
   });
 }
 

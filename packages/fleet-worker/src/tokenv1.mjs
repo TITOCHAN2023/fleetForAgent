@@ -239,16 +239,17 @@ export async function generateUserKeypair() {
   };
 }
 
-export async function mintTokenV1({ aud, now } = {}) {
+export async function mintTokenV1({ aud, now, kidPrefix = "" } = {}) {
   const origin = hubOrigin(aud);
   if (!origin) throw new Error("HUB_ORIGIN required to mint a hub token");
   const pair = await generateUserKeypair();
+  const kid = kidPrefix + pair.kid;
   const sec = randomHex(32);
   const iat = typeof now === "function" ? Number(now()) : Date.now();
   const payload = {
     v: 1,
     aud: origin,
-    kid: pair.kid,
+    kid,
     pub: pair.publicSpkiB64,
     iat,
     sec,
@@ -259,8 +260,8 @@ export async function mintTokenV1({ aud, now } = {}) {
   return {
     raw,
     hash: await hashHubToken(sec),
-    prefix: `${TOKEN_V1_PREFIX}${pair.kid.slice(0, 8)}`,
-    kid: pair.kid,
+    prefix: `${TOKEN_V1_PREFIX}${kid.slice(0, kidPrefix.length + 8)}`,
+    kid,
     pub: pair.publicSpkiB64,
     priv: pair.privatePkcs8B64,
     sec,

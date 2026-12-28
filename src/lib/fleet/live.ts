@@ -10,6 +10,8 @@ export type LiveSlot = {
   userId: string;
   deviceId: string;
   ws: WsLike;
+  /** Key the machine connected with. */
+  kid?: string;
 };
 
 type BeatWaiter = { resolve: (ok: boolean) => void; timer: ReturnType<typeof setTimeout> };
@@ -70,7 +72,7 @@ function store(): LiveStore {
   return s;
 }
 
-export function attachDevice(userId: string, deviceId: string, ws: WsLike) {
+export function attachDevice(userId: string, deviceId: string, ws: WsLike, kid?: string) {
   const s = store();
   const prev = s.byDevice.get(deviceId);
   if (prev && prev.ws !== ws) {
@@ -81,7 +83,7 @@ export function attachDevice(userId: string, deviceId: string, ws: WsLike) {
     }
     userSet(prev.userId).delete(deviceId);
   }
-  s.byDevice.set(deviceId, { userId, deviceId, ws });
+  s.byDevice.set(deviceId, { userId, deviceId, ws, kid });
   userSet(userId).add(deviceId);
 }
 
@@ -94,8 +96,16 @@ export function detachDevice(deviceId: string, ws?: WsLike) {
   userSet(slot.userId).delete(deviceId);
 }
 
+/** Disconnect only the machines that use this key. */
+export function kickKey(userId: string, kid: string) {
+  kick([...userSet(userId)].filter((id) => store().byDevice.get(id)?.kid === kid));
+}
+
 export function kickUser(userId: string) {
-  const ids = [...userSet(userId)];
+  kick([...userSet(userId)]);
+}
+
+function kick(ids: string[]) {
   for (const id of ids) {
     const slot = store().byDevice.get(id);
     if (slot) {

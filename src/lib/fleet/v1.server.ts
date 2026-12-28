@@ -28,6 +28,13 @@ import {
   resolveDeviceReference,
 } from "./device-alias";
 import { setDeviceAliasForUser } from "./device-alias.server";
+import { bindDevice, findHubKey, type HubKey } from "./device-tokens.server";
+import {
+  DEVICE_BOUND,
+  DEVICE_BOUND_CODE,
+  DEVICE_TOKEN_CODE,
+  DEVICE_TOKEN_DENIED,
+} from "../../../packages/fleet-worker/src/device-tokens.mjs";
 import {
   attachDevice,
   detachDevice,
@@ -162,32 +169,41 @@ export async function lookupHubUser(authorization: string | null | undefined): P
   return got.userId ?? null;
 }
 
+/** Machine tokens are refused unless the caller opts in. */
 async function lookupHubActor(
   authorization: string | null | undefined,
-): Promise<{ userId?: string; kid?: string; tokenHash?: string; error?: string; code?: string }> {
+  { allowDevice = false } = {},
+): Promise<{
+  userId?: string;
+  kid?: string;
+  tokenHash?: string;
+  key?: HubKey;
+  error?: string;
+  code?: string;
+  status?: number;
+}> {
   const auth = parseAuthorization(authorization);
   if (auth.kind === "oaep") {
-    const sql = await getSql();
-    const rows = await sql<{ user_id: string; token_hash: string; kid: string; priv: string }>`
-      select user_id, token_hash, kid, priv from hub_tokens where kid = ${auth.kid}
-    `;
-    const row = rows[0];
-    if (!row?.priv || row.kid !== auth.kid) return { error: HIGH_SEC_KEY_MISMATCH, code: "HIGH_SEC" };
+    const key = await findHubKey(auth.kid);
+    if (!key) return { error: HIGH_SEC_KEY_MISMATCH, code: "HIGH_SEC" };
     let opened: { sec: string; nonce: string };
     try {
-      opened = await unwrapAuth({ privatePkcs8B64: row.priv, wrapB64: auth.wrap });
+      opened = await unwrapAuth({ privatePkcs8B64: key.priv, wrapB64: auth.wrap });
     } catch {
       return { error: HIGH_SEC_KEY_MISMATCH, code: "HIGH_SEC" };
     }
     const chal = challenges().take(opened.nonce) as
       | { kid: string; userId: string; exp: number }
       | undefined;
-    if (!chal || chal.kid !== auth.kid || chal.userId !== row.user_id || chal.exp < Date.now()) {
+    if (!chal || chal.kid !== auth.kid || chal.userId !== key.userId || chal.exp < Date.now()) {
       return { error: HIGH_SEC_HANDSHAKE, code: "HIGH_SEC" };
     }
     const hash = await hashHubToken(opened.sec);
-    if (hash !== row.token_hash) return { error: HIGH_SEC_KEY_MISMATCH, code: "HIGH_SEC" };
-    return { userId: row.user_id, kid: row.kid, tokenHash: row.token_hash };
+    if (hash !== key.tokenHash) return { error: HIGH_SEC_KEY_MISMATCH, code: "HIGH_SEC" };
+    if (key.role !== "owner" && !allowDevice) {
+      return { error: DEVICE_TOKEN_DENIED, code: DEVICE_TOKEN_CODE, status: 403 };
+    }
+    return { userId: key.userId, kid: key.kid, tokenHash: key.tokenHash, key };
   }
   if (auth.kind === "bearer" && (isLegacyFlt(auth.token) || auth.token.startsWith("flt_1."))) {
     return { error: HIGH_SEC_UPGRADE, code: "HIGH_SEC" };
@@ -234,18 +250,14 @@ async function roomHttpActor(request: Request): Promise<RoomHttpActor | null> {
 async function issueChallenge(kid: string) {
   const origin = configuredOrigin();
   if (!kid) return highSecJson(HIGH_SEC_KEY_MISMATCH);
-  const sql = await getSql();
-  const rows = await sql<{ user_id: string; kid: string; priv: string }>`
-    select user_id, kid, priv from hub_tokens where kid = ${kid}
-  `;
-  const row = rows[0];
-  if (!row?.priv || row.kid !== kid) return highSecJson(HIGH_SEC_KEY_MISMATCH);
+  const key = await findHubKey(kid);
+  if (!key) return highSecJson(HIGH_SEC_KEY_MISMATCH);
   const nonce = [...crypto.getRandomValues(new Uint8Array(32))]
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
   const exp = Date.now() + CHALLENGE_TTL_MS;
-  challenges().put(kid, nonce, { userId: row.user_id, exp });
-  const sig = await signChallenge({ privatePkcs8B64: row.priv, aud: origin, kid, nonce });
+  challenges().put(kid, nonce, { userId: key.userId, exp });
+  const sig = await signChallenge({ privatePkcs8B64: key.priv, aud: origin, kid, nonce });
   return json({ nonce, kid, aud: origin, exp, sig });
 }
 
@@ -280,7 +292,7 @@ export async function handleHubHttp(request: Request): Promise<Response> {
   }
 
   const got = await lookupHubActor(request.headers.get("authorization"));
-  if (got.error) return json({ error: got.error, code: got.code }, 401);
+  if (got.error) return json({ error: got.error, code: got.code }, got.status ?? 401);
   const userId = got.userId;
   if (!userId) return json({ error: "unauthorized" }, 401);
 
@@ -506,9 +518,9 @@ export async function handleHubUpgrade(req: IncomingMessage, socket: Duplex, hea
   if (url.pathname === "/v1/room-agent") return handleAppRoomUpgrade(req, socket, head, roomServices);
   if (url.pathname !== "/v1/device") return false;
 
-  const got = await lookupHubActor(header(req, "authorization"));
-  const userId = got.userId;
-  if (!userId) {
+  const got = await lookupHubActor(header(req, "authorization"), { allowDevice: true });
+  const { userId, key } = got;
+  if (!userId || !key) {
     socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
     socket.destroy();
     return true;
@@ -520,20 +532,27 @@ export async function handleHubUpgrade(req: IncomingMessage, socket: Duplex, hea
     return true;
   }
 
-  const stolen = await stolenDevice(userId, deviceId);
-  if (stolen) {
-    socket.write("HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n");
-    socket.destroy();
+  const conflict = (await stolenDevice(userId, deviceId))
+    ? { error: "taken" }
+    : !(await bindDevice(key, deviceId)) && { error: DEVICE_BOUND, code: DEVICE_BOUND_CODE };
+  if (conflict) {
+    // The agent shows this reason to the person at the machine.
+    const body = JSON.stringify(conflict);
+    socket.end(
+      "HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Type: application/json\r\n" +
+        `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+    );
     return true;
   }
 
   wss().handleUpgrade(req, socket, head, (ws) => {
-    void acceptDevice(ws, req, userId, deviceId);
+    void acceptDevice(ws, req, key, deviceId);
   });
   return true;
 }
 
-async function acceptDevice(ws: WebSocket, req: IncomingMessage, userId: string, deviceId: string) {
+async function acceptDevice(ws: WebSocket, req: IncomingMessage, key: HubKey, deviceId: string) {
+  const { userId, kid } = key;
   const name = header(req, "x-device-name") || deviceId;
   const os = header(req, "x-device-os") || "linux";
   const accepted = await upsertDevice(userId, deviceId, {
@@ -541,12 +560,13 @@ async function acceptDevice(ws: WebSocket, req: IncomingMessage, userId: string,
     os,
     arch: "unknown",
     online: true,
+    kid,
   });
   if (!accepted) {
     ws.close(1008, "device id conflicts with an existing device");
     return;
   }
-  attachDevice(userId, deviceId, ws);
+  attachDevice(userId, deviceId, ws, kid);
   ws.send(JSON.stringify(envelope("hello_ok", { heartbeat_s: 25 })));
 
   ws.on("message", (data) => {
@@ -557,15 +577,19 @@ async function acceptDevice(ws: WebSocket, req: IncomingMessage, userId: string,
     } catch {
       return;
     }
-    void onDeviceMessage(userId, deviceId, ws, parsed);
+    void onDeviceMessage(key, deviceId, ws, parsed);
   });
   ws.on("close", () => {
     detachDevice(deviceId, ws);
     void upsertDevice(userId, deviceId, { name, os, arch: "unknown", online: false });
   });
+  // The key may have been revoked during the handshake, before there was a
+  // socket to close.
+  if (!(await findHubKey(kid))) ws.close(1008, "token reset");
 }
 
-async function onDeviceMessage(userId: string, deviceId: string, ws: WebSocket, parsed: Envelope) {
+async function onDeviceMessage(key: HubKey, deviceId: string, ws: WebSocket, parsed: Envelope) {
+  const { userId } = key;
   if (parsed.v !== 1) {
     ws.close(1003, "bad proto");
     return;
@@ -589,6 +613,11 @@ async function onDeviceMessage(userId: string, deviceId: string, ws: WebSocket, 
     return;
   }
   if (parsed.type === "ping" || parsed.type === "heartbeat") {
+    // Ends the connection of a machine token that has expired since.
+    if (key.role === "device" && !(await findHubKey(key.kid))) {
+      ws.close(1008, "token reset");
+      return;
+    }
     const sql = await getSql();
     const reportedVer = agentVerFromBody(parsed.body);
     await sql`
@@ -708,6 +737,8 @@ async function upsertDevice(
     agentVer?: string;
     caps?: string[];
     permit?: "off" | "ask" | "allow" | null;
+    /** Set on connect. An existing row was already bound by bindDevice. */
+    kid?: string;
   },
 ) {
   const sql = await getSql();
@@ -724,8 +755,8 @@ async function upsertDevice(
     if (await deviceIdConflictsWithAlias(sql, userId, deviceId)) return false;
     const slug = makeDeviceSlug(extra.name);
     await sql`
-      insert into devices (id, user_id, slug, name, os, arch, location_tag, status, caps, permit, agent_ver)
-      values (${deviceId}, ${userId}, ${slug}, ${extra.name}, ${extra.os}, ${arch}, ${"home"}, ${status}, ${capsText ?? "shell,pane"}, ${permit}, ${agentVer})
+      insert into devices (id, user_id, slug, name, os, arch, location_tag, status, caps, permit, agent_ver, kid)
+      values (${deviceId}, ${userId}, ${slug}, ${extra.name}, ${extra.os}, ${arch}, ${"home"}, ${status}, ${capsText ?? "shell,pane"}, ${permit}, ${agentVer}, ${extra.kid ?? null})
     `;
     return true;
   }

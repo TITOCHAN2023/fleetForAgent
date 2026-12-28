@@ -584,7 +584,7 @@ func (a *Agent) connect(hub string) error {
 
 		wsClient, wsTr := newHubHTTPClient(route, 0)
 		dialCtx, dialCancel := context.WithTimeout(ctx, wsDialTimeout)
-		conn, _, dialErr := websocket.Dial(dialCtx, wss, &websocket.DialOptions{
+		conn, res, dialErr := websocket.Dial(dialCtx, wss, &websocket.DialOptions{
 			HTTPHeader: headers,
 			HTTPClient: wsClient,
 		})
@@ -596,6 +596,7 @@ func (a *Agent) connect(hub string) error {
 			break
 		}
 		wsTr.CloseIdleConnections()
+		dialErr = explainRefusal(res, dialErr)
 		connectErr = dialErr
 		if ctx.Err() != nil {
 			break
@@ -663,6 +664,21 @@ func (a *Agent) connect(hub string) error {
 	go a.autoUpdateLoop(ctx)
 	go a.idleSleepLoop(ctx, c)
 	return nil
+}
+
+// explainRefusal replaces the bare handshake error with the hub's own reason
+// when it refuses this device id, so the person at the machine can fix it.
+func explainRefusal(res *http.Response, err error) error {
+	if res == nil || res.StatusCode != http.StatusConflict || res.Body == nil {
+		return err
+	}
+	var body struct {
+		Error string `json:"error"`
+	}
+	if json.NewDecoder(res.Body).Decode(&body) != nil || body.Error == "" {
+		return err
+	}
+	return fmt.Errorf("Hub refused this machine: %s", body.Error)
 }
 
 func (a *Agent) maintain() {

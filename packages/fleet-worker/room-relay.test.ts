@@ -8,7 +8,7 @@ function environment(onRelay: (r: Request) => Promise<Response>, revoked = () =>
   let wraps = 0;
   const fleet = { fetch: async (r: Request) => {
     const path = new URL(r.url).pathname;
-    if (path === "/resolve-wrap") return ++wraps > 1 || revoked() ? Response.json({ error: "revoked" }, { status: 401 }) : Response.json({ id: "account-a", kid: "kid-a" });
+    if (path === "/resolve-wrap") return ++wraps > 1 || revoked() ? Response.json({ error: "revoked" }, { status: 401 }) : Response.json({ id: "account-a", kid: "kid-a", role: "owner" });
     if (path === "/list") return Response.json({ computers: [] });
     if (path === "/validate-mcp") return new Response(null, { status: revoked() ? 401 : 200 });
     return new Response(null, { status: 404 });

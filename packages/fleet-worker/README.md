@@ -14,6 +14,15 @@ Full steps: [English](../../docs/en/deploy.md) · [中文](../../docs/zh/deploy.
 
 Hub tokens are `flt_1` (RSA-2048, bound to `HUB_ORIGIN` in `wrangler.toml`). Agents and stdio MCP authenticate with `Fleet-OAEP`. Remote Streamable HTTP uses `POST /mcp`, returns an opaque `Mcp-Session-Id`, and persists only the session identity plus operator selection inside its isolated `McpDO`. Classic SSE remains at `/mcp/sse`: Bearer is sent on the initial GET, then the server announces a random token-free message URL. Both transports revalidate the current key id on every JSON-RPC message. After deploy, users must issue a new token and run agent 0.2.9+.
 
+### Machine tokens
+
+`/v1/hub_tokens/device` lists (`GET`), derives (`POST {label, expires_in_days, replace_devices}`, website session only) and revokes (`DELETE`, optionally `/<id>`) tokens that may only connect a Sandbox. They are ordinary `flt_1` tokens with their own RSA key, so released agents need no update. The role is stored in `FleetDO`, never in the token.
+
+- `resolveActor` refuses them with `403 DEVICE_TOKEN` unless a route opts in. Only `/v1/device` and `GET /v1/plugin-artifact/*` do. Room runners are control access and need the main token.
+- A device id is bound to the key that last connected it. Another live machine token gets `409 DEVICE_BOUND`, unless it was created with that id in `replace_devices` (usable once). The main token can always reclaim an id.
+- Resetting the main token revokes all of them. Expired tokens fail every check and their sockets are closed by the `FleetDO` alarm.
+- RTC and peer session tickets are signed once per side, each with the key that side holds.
+
 ## Generic plugin peer sessions
 
 `/v1/plugin-peer-session/*` is the control plane for direct, ordered plugin-to-plugin sessions. `PeerSessionDO` stores account and endpoint identity, the exact frozen registry protocol, per-endpoint Core nonce hashes, SDP fingerprints, a short-lived signed `plugin_peer` ticket, and a persistent delivery outbox. It never stores or relays plugin DATA.

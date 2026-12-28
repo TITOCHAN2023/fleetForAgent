@@ -37,7 +37,7 @@ Start at **[https://fleet.ginfo.cc](https://fleet.ginfo.cc)**. Do not begin with
 
 1. Open [https://fleet.ginfo.cc](https://fleet.ginfo.cc), sign in.
 2. Settings → generate a Hub token (plaintext shown once; reset invalidates the old key immediately).
-3. Install Agent on each computer. Hub address is **this site's origin** (`https://fleet.ginfo.cc`), then paste the token.
+3. Install Agent on each computer. Hub address is **this site's origin** (`https://fleet.ginfo.cc`), then paste a machine token from Settings → Install Sandbox. It can connect a machine but not control one.
 4. Operator:
 
 ```bash

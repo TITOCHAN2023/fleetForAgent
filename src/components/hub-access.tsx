@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { getHubTokenMeta, issueHubToken } from "@/lib/fleet/token-actions";
 import { inspectTokenV1 } from "@/lib/fleet/token";
+import { MachineTokens } from "@/components/machine-tokens";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/lib/i18n/use-i18n";
 
@@ -49,10 +50,6 @@ function CopyBlock({ label, text }: { label: string; text: string }) {
 function ReadySetup({ origin, token }: { origin: string; token: string }) {
   const { t } = useI18n();
   const base = origin.replace(/\/+$/, "");
-  const posixToken = token ? ` --token ${shellQuote(token)}` : "";
-  const windowsToken = token ? ` -Token ${powershellQuote(token)}` : "";
-  const posixInstall = `curl -fsSL ${shellQuote(`${base}/install.sh`)} | sh -s -- --hub ${shellQuote(base)}${posixToken} --permit ask`;
-  const windowsInstall = `& ([scriptblock]::Create((irm ${powershellQuote(`${base}/install.ps1`)}))) -Hub ${powershellQuote(base)}${windowsToken} -Permit ask`;
   const stdioEnv = { FLEET_URL: base } as Record<string, string>;
   if (token) stdioEnv.FLEET_TOKEN = token;
   const httpServer = {
@@ -111,24 +108,35 @@ function ReadySetup({ origin, token }: { origin: string; token: string }) {
           <CopyBlock label={t("hub.mcpSseConfig")} text={mcpSseConfig} />
         </div>
       </div>
+    </div>
+  );
+}
 
-      <div className="grid gap-3 border-t border-border pt-6">
-        <div>
-          <h3 className="text-sm font-medium">{t("hub.quickTitle")}</h3>
-          <p className="mt-1 max-w-3xl text-sm text-muted">{t("hub.quickBody")}</p>
-        </div>
-        <div className="grid gap-3 lg:grid-cols-2">
-          <CopyBlock label={t("hub.posixInstall")} text={posixInstall} />
-          <CopyBlock label={t("hub.windowsInstall")} text={windowsInstall} />
-        </div>
-        {token && <p className="text-xs text-warn">{t("hub.shellHistory")}</p>}
-        <p className="text-sm text-muted">
-          {t("hub.desktopHint")}{" "}
-          <a href="/releases" className="underline underline-offset-4 hover:text-fg">
-            {t("hub.desktopLink")}
-          </a>
-        </p>
+function InstallSetup({ origin, token }: { origin: string; token: string }) {
+  const { t } = useI18n();
+  const base = origin.replace(/\/+$/, "");
+  const posixToken = token ? ` --token ${shellQuote(token)}` : "";
+  const windowsToken = token ? ` -Token ${powershellQuote(token)}` : "";
+  const posixInstall = `curl -fsSL ${shellQuote(`${base}/install.sh`)} | sh -s -- --hub ${shellQuote(base)}${posixToken} --permit ask`;
+  const windowsInstall = `& ([scriptblock]::Create((irm ${powershellQuote(`${base}/install.ps1`)}))) -Hub ${powershellQuote(base)}${windowsToken} -Permit ask`;
+
+  return (
+    <div className="grid gap-3 border-t border-border pt-6">
+      <div>
+        <h3 className="text-sm font-medium">{t("hub.quickTitle")}</h3>
+        <p className="mt-1 max-w-3xl text-sm text-muted">{t("hub.quickBody")}</p>
       </div>
+      <div className="grid gap-3 lg:grid-cols-2">
+        <CopyBlock label={t("hub.posixInstall")} text={posixInstall} />
+        <CopyBlock label={t("hub.windowsInstall")} text={windowsInstall} />
+      </div>
+      <p className="text-xs text-warn">{t(token ? "hub.shellHistory" : "machine.needsToken")}</p>
+      <p className="text-sm text-muted">
+        {t("hub.desktopHint")}{" "}
+        <a href="/releases" className="underline underline-offset-4 hover:text-fg">
+          {t("hub.desktopLink")}
+        </a>
+      </p>
     </div>
   );
 }
@@ -166,6 +174,7 @@ export function HubAccess() {
   const qc = useQueryClient();
   const [origin, setOrigin] = useState("");
   const [secret, setSecret] = useState("");
+  const [machineSecret, setMachineSecret] = useState("");
   const [prompt, setPrompt] = useState<Prompt>(null);
 
   useEffect(() => setOrigin(window.location.origin), []);
@@ -181,7 +190,10 @@ export function HubAccess() {
     onSuccess: (out) => {
       setSecret(out.token);
       setPrompt("shown");
+      // Resetting the main token revoked every machine token.
+      setMachineSecret("");
       void qc.invalidateQueries({ queryKey: ["hub-token"] });
+      void qc.invalidateQueries({ queryKey: ["machine-tokens"] });
       toast.success(t("hub.issued"));
     },
     onError: (e: Error) => {
@@ -267,8 +279,16 @@ export function HubAccess() {
 
       <p className="mt-4 text-sm text-muted">{t("hub.toolHint")}</p>
 
-      <div className="mt-6 border-t border-border pt-6">
+      <div className="mt-6 grid gap-6 border-t border-border pt-6">
         {origin ? <ReadySetup origin={origin} token={secret} /> : null}
+        <div className="border-t border-border pt-6">
+          <MachineTokens
+            hasMain={Boolean(meta?.hasToken)}
+            secret={machineSecret}
+            onSecret={setMachineSecret}
+          />
+        </div>
+        {origin ? <InstallSetup origin={origin} token={machineSecret} /> : null}
       </div>
 
       {prompt ? (

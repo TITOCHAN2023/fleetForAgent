@@ -1,8 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql } from "@/lib/db";
+import { createMachineToken, listMachineTokens, revokeMachineTokens } from "./device-tokens.server";
 import { kickUser } from "./live";
-import { mintHubToken } from "./token";
+import { hubOrigin, mintHubToken } from "./token";
 
 export type HubTokenMeta = {
   hasToken: boolean;
@@ -47,6 +48,40 @@ export const issueHubToken = createServerFn({ method: "POST" })
             priv = excluded.priv,
             aud = excluded.aud
     `;
+    // Already dead under the old main key. This only clears the rows.
+    await revokeMachineTokens(context.userId);
     kickUser(context.userId);
     return { token: minted.raw, prefix: minted.prefix };
   });
+
+export const getMachineTokens = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    const sql = await getSql();
+    const computers = await sql<{ id: string; label: string }>`
+      select id, coalesce(alias, name) as label from devices
+      where user_id = ${context.userId} order by created_at asc
+    `;
+    return { tokens: await listMachineTokens(context.userId), computers };
+  });
+
+export const issueMachineToken = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((data: { label: string; days: number; replace: string }) => data)
+  .handler(({ context, data }) =>
+    createMachineToken(
+      context.userId,
+      hubOrigin(process.env.FLEET_HUB_ORIGIN) || "https://fleet.ginfo.cc",
+      {
+        label: data.label,
+        expires_in_days: data.days,
+        replace_devices: data.replace ? [data.replace] : [],
+      },
+    ),
+  );
+
+/** An empty id revokes every machine token. */
+export const revokeMachineToken = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((data: { id: string }) => ({ id: String(data.id) }))
+  .handler(({ context, data }) => revokeMachineTokens(context.userId, data.id));

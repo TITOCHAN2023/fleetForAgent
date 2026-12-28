@@ -127,6 +127,9 @@ test("Settings always shows peer MCP configs and device installers, adding token
   assert.match(settings, /install\.ps1/);
   assert.match(settings, /origin \? <ReadySetup/);
   assert.match(settings, /ReadySetup origin=\{origin\} token=\{secret\}/);
+  // Install commands carry a machine token, never the main one.
+  assert.match(settings, /InstallSetup origin=\{origin\} token=\{machineSecret\}/);
+  assert.doesNotMatch(settings, /InstallSetup origin=\{origin\} token=\{secret\}/);
   assert.doesNotMatch(settings, /secret && origin/);
   assert.match(settings, /token \? ` --token/);
   assert.match(settings, /token \? ` -Token/);

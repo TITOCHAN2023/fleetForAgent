@@ -292,6 +292,8 @@ npm install
 npm run build
 ```
 
+Settings on this website issues the same machine tokens as the Worker hub. They need `migrations/0007_device_tokens.sql`: `npm run build` applies it, or run `npm run db:migrate` before starting the new version.
+
 Any Node host, or Neon + your usual frontend host. Console and hub are separate: the hub (Worker or `packages/fleet-hub`) relays devices; the website does login and UI.
 
 ---

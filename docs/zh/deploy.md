@@ -317,6 +317,8 @@ npm install
 npm run build
 ```
 
+网站的设置页也能创建机器 token，规则和 Worker 中枢一致。这需要 `migrations/0007_device_tokens.sql`：`npm run build` 会自动执行，也可以在启动新版本前单独跑 `npm run db:migrate`。
+
 可以放到任意 Node 主机，或接 Neon + 你常用的前端托管。控制台和中枢是分开的：中枢（Worker 或 `packages/fleet-hub`）管设备中转，网站管登录和 UI。
 
 ---

@@ -33,7 +33,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 )
 
-var agentVersion = "0.6.12"
+var agentVersion = "0.6.13"
 
 //go:embed ui/index.html
 var uiHTML []byte

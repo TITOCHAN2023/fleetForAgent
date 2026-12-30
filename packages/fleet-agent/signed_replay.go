@@ -12,6 +12,7 @@ import (
 
 	"github.com/TITOCHAN2023/fleetForAgent/internal/filelock"
 	"github.com/TITOCHAN2023/fleetForAgent/internal/trust"
+	"github.com/TITOCHAN2023/fleetForAgent/internal/vault"
 )
 
 // replayLog remembers which commands already arrived, across restarts, so the
@@ -185,7 +186,7 @@ func (l *replayLog) compact(now time.Time) error {
 	for id, expires := range kept {
 		out.WriteString(replayLine(id, expires))
 	}
-	if err := writePrivateFile(l.path, []byte(out.String())); err != nil {
+	if err := vault.WriteAtomic(l.path, []byte(out.String())); err != nil {
 		return err
 	}
 	info, err := os.Stat(l.path)

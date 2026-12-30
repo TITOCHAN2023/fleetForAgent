@@ -49,6 +49,9 @@ const mf = new Miniflare(convertV4MiniflareOptions({
     scriptPath: bundle,
     compatibilityDate: "2026-04-07",
     bindings: { HUB_ORIGIN: url },
+    ratelimits: Object.fromEntries(["OAUTH_RATE_LIMITER", "CHALLENGE_RATE_LIMITER"].map((name, i) => [
+      name, { namespace_id: String(i + 1), simple: { limit: 6000, period: 60 } },
+    ])),
     durableObjects: Object.fromEntries(Object.entries(classes).map(([key, className]) => [key, { className, useSQLite: true }])),
   }],
 }));
@@ -163,7 +166,7 @@ try {
 
   await tool("revoke", "lab");
   await until(async () => (await agentState()).conn !== "online", "disconnecting");
-  await assert.rejects(call("/v1/run", { command: "echo no" }), /revoked/);
+  await assert.rejects(createSignedClient({ store, url }).device(id), /revoked/);
   console.log("PASS: revoking the machine token cuts the machine off");
 } catch (error) {
   console.error(log.split("\n").slice(-60).join("\n"));

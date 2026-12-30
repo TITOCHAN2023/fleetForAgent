@@ -50,6 +50,9 @@ test("init, token, run, and revoke, with a hub that sees only ciphertext", async
   assert.ok(!everything.includes(store.data.root_seed), "the hub must not hold the owner key");
   assert.ok(!everything.includes(store.data.operator_seed));
 
+  for (const days of [[], ["0"], ["x"]]) {
+    await assert.rejects(lab.tool(store, "token", ["server", "--days", ...days]), /usage/);
+  }
   const token = (await lab.tool(store, "token", ["server"]))[0]!;
   const machine = await lab.machine("server-1", token);
   assert.ok(!JSON.stringify([...lab.state.entries()]).includes(token.split(".")[1]!));
@@ -459,7 +462,7 @@ async function makeLab() {
             )
           ).json()) as Json;
           assert.equal(resolved.deviceId, id);
-          const row = { id, userId: USER, name: id, os: "linux", online: true, kid: resolved.kid, connectionId, caps: ["signed_v2"] };
+          const row = { id, userId: USER, name: id, os: "linux", online: true, kid: resolved.kid, connectionId };
           const response = await fleet.fetch(new Request("https://fleet/claim-device", { method: "POST", body: JSON.stringify(row) }));
           if (response.ok) {
             const entry = device(id);

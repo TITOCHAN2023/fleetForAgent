@@ -4,7 +4,7 @@ import { hostname } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { entropyToMnemonic, mnemonicToEntropy } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
-import { fromBase64, toBase64 } from "./keystore.mjs";
+import { RENEW_BEFORE_MS, fromBase64, toBase64 } from "./keystore.mjs";
 import { createSignedClient, postHub } from "./signed-client.mjs";
 import {
   Identity,
@@ -26,7 +26,7 @@ const JOIN_POLL_MS = 3_000;
 const DAY_MS = 86_400_000;
 
 const HELP = {
-  init: "init [--restore]            make your owner key, or bring it back from the 24 words",
+  init: "init [--restore] [--replace] make your owner key, or bring it back from the 24 words",
   keys: "keys                        show the keys and machine tokens of this computer",
   token: "token <label> [--days N]    make a machine token",
   join: "join <owner key>            ask to control machines from this computer",
@@ -91,10 +91,10 @@ export async function runKeyCommand(command, args, context) {
   }
 
   if (command === "token") {
-    const days = option(args, "--days");
-    const life = days === undefined ? 0 : Number(days) * DAY_MS;
+    const limited = args.includes("--days");
+    const life = limited ? Number(option(args, "--days")) * DAY_MS : 0;
     const label = args.join(" ").trim();
-    if (!label || !(life >= 0) || !Number.isSafeInteger(life)) throw new Error("usage: token <label> [--days N]");
+    if (!label || (limited && !(life > 0 && Number.isSafeInteger(life)))) throw new Error("usage: token <label> [--days N]");
     const root = store.requireRoot();
     const seed = newSeed();
     const enrol = new Identity(seed);
@@ -157,7 +157,7 @@ function onlyOwner(data, pin) {
 
 function remember(store, fingerprint, kind, label) {
   const key = toBase64url(fingerprint);
-  store.update(({ issued }) => ({ issued: { ...issued, [key]: { kind, label, at: Date.now() } } }));
+  store.update(({ issued }) => ({ issued: { ...issued, [key]: { kind, label } } }));
 }
 
 async function init(args, { store, url, token, fetch: send, print = console.log, person = terminal }) {
@@ -167,7 +167,7 @@ async function init(args, { store, url, token, fetch: send, print = console.log,
   if (seed && restore) throw new Error("the owner key is already on this computer");
   if (!seed) {
     if (store.exists && !restore) {
-      throw new Error("this computer already follows an owner key; move ~/.fleet/keys.json away to start over");
+      throw new Error(`this computer already follows an owner key; move ${store.path} away to start over`);
     }
     const { ask, close } = person();
     try {
@@ -251,7 +251,7 @@ async function join(args, { store, url, fetch: send, print = console.log, pause 
   if (!pin) throw new Error("usage: join <owner key>, as shown by `fleet-tool keys` on your first computer");
   if (fromBase64url(pin, "owner key").length !== 32) throw new Error("this is not a complete owner key");
   if (store.exists && store.data.root !== pin) {
-    throw new Error("this computer already follows another owner key; move ~/.fleet/keys.json away to start over");
+    throw new Error(`this computer already follows another owner key; move ${store.path} away to start over`);
   }
   const seed = store.data?.operator_seed ? fromBase64(store.data.operator_seed) : newSeed();
   const operator = new Identity(seed);
@@ -280,7 +280,7 @@ async function join(args, { store, url, fetch: send, print = console.log, pause 
     }
     if (toBase64url(cert.key.fingerprint) !== key) throw new Error("the hub sent the approval of another computer");
     // The old approval may still be there while a new one is on its way.
-    if (store.data?.operator_expires && cert.expires <= store.data.operator_expires && cert.expires - Date.now() < 10 * DAY_MS) continue;
+    if (store.data?.operator_expires && cert.expires <= store.data.operator_expires && cert.expires - Date.now() < RENEW_BEFORE_MS) continue;
     store.update((data) => ({
       ...onlyOwner(data, pin),
       root_key: reply.root_key,
@@ -343,9 +343,15 @@ async function revoke(name, { store, client, print }) {
 async function spreadRevocations(store, client) {
   const { failed = [] } = await client.hub("/v1/trust/revocations", { revocations: store.data.revocations });
   // Do not take the hub's word for it: ask every machine that is online.
+  const gone = new Set(store.root().revoked());
   const { computers = [] } = await client.hub("/v1/list_computers", {});
   const missing = new Set(failed);
-  for (const computer of computers.filter((item) => item.online)) {
+  for (const computer of computers) {
+    if (!computer.online) {
+      const key = client.known.key(computer.id);
+      if (key && !gone.has(key)) missing.add(computer.id);
+      continue;
+    }
     try {
       const device = await client.device(computer.id);
       if (device && !(await client.sendRevocations(device))) missing.add(computer.id);

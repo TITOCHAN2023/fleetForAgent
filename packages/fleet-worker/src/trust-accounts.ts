@@ -12,8 +12,8 @@ import {
   verifyLogin,
 } from "../../fleet-tool/trust-core.mjs";
 
-export const TICKET_DEVICE_MS = 2 * 60_000;
-export const TICKET_OPERATOR_MS = 10 * 60_000;
+const TICKET_DEVICE_MS = 2 * 60_000;
+const TICKET_OPERATOR_MS = 10 * 60_000;
 const JOIN_MS = 15 * 60_000;
 const JOIN_LIMIT = 16;
 /** Storage values are limited to 128 KB. This is about 2800 revoked keys. */
@@ -30,8 +30,8 @@ export type ExpiringStore = {
   put<T>(key: string, value: T, expiresAt: number): Promise<void>;
 };
 
-type RootRow = { userId: string; key: string; createdAt: number };
-type CertRow = { role: "operator" | "enrol" | "device"; cert: string; enrol?: string };
+type RootRow = { userId: string; key: string };
+type CertRow = { cert: string; enrol?: string };
 type JoinRow = { key: string; label: string };
 
 /** A refusal that the caller may read. */
@@ -154,14 +154,13 @@ export class TrustAccounts {
     if (current && current !== id && body.replace !== true) {
       throw new TrustError(
         409,
-        "this account already has an owner key; replacing it disconnects every machine that obeys it",
+        "this account already has an owner key; `fleet-tool init --replace` replaces it and disconnects every machine that obeys it",
       );
     }
     if (!known) {
       await this.store.put(rootKey(id), {
         userId,
         key: base64(raw),
-        createdAt: Date.now(),
       } satisfies RootRow);
     }
     await this.store.put(userKey(userId), id);
@@ -197,16 +196,13 @@ export class TrustAccounts {
     const { id, root } = await this.root(rootId);
     for (const item of certs) {
       const raw = bytes(item, "certificate");
-      let role: "operator" | "enrol" = "enrol";
       let cert;
       try {
         cert = root.verifyEnrol(raw);
       } catch {
-        role = "operator";
         cert = checked(() => root.verifyOperator(raw));
       }
       await this.store.put(certKey(id, toBase64url(cert.key.fingerprint)), {
-        role,
         cert: base64(raw),
       } satisfies CertRow);
     }
@@ -249,9 +245,8 @@ export class TrustAccounts {
       ({ key, deviceId } = device);
       enrolId = toBase64url(enrol.key.fingerprint);
       this.proof(key, rootFp, body);
-      await this.keep(id, enrolId, { role: "enrol", cert: base64(enrolCert) });
+      await this.keep(id, enrolId, { cert: base64(enrolCert) });
       await this.keep(id, toBase64url(key.fingerprint), {
-        role: "device",
         cert: base64(deviceCert),
         enrol: enrolId,
       });
@@ -259,7 +254,7 @@ export class TrustAccounts {
       const cert = bytes(body.cert, "cert");
       key = checked(() => root.verifyOperator(cert)).key;
       this.proof(key, rootFp, body);
-      await this.keep(id, toBase64url(key.fingerprint), { role: "operator", cert: base64(cert) });
+      await this.keep(id, toBase64url(key.fingerprint), { cert: base64(cert) });
     }
     const ticket = toBase64url(crypto.getRandomValues(new Uint8Array(32)));
     const life = role === "device" ? TICKET_DEVICE_MS : TICKET_OPERATOR_MS;

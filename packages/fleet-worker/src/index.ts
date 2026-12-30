@@ -40,6 +40,7 @@ import {
 } from "./device-catalog.mjs";
 import { handleOpsRoute, isOpsAdmin } from "./ops.mjs";
 import {
+  CATALOG_PATHS,
   DESKTOP_PATHS,
   DESKTOP_TIMEOUT_BODY,
   DESKTOP_TYPES,
@@ -72,6 +73,7 @@ import {
 } from "../../fleet-tool/mcp-protocol.mjs";
 import {
   isDeviceTransportPath,
+  isTaskPluginAction,
   officialPlugin,
   operationCorr,
   wrapTransportRpc,
@@ -849,7 +851,7 @@ export default {
       return serveOfficialPluginArtifact(request);
     }
 
-    const signedRead = SIGNED_OPERATOR_PATHS.includes(url.pathname);
+    const signedRead = CATALOG_PATHS.includes(url.pathname);
     const resolved = await resolveActor(request, fleet, { allowSigned: signedRead });
     if (!resolved.actor) return deny(resolved);
     const response = await handleAuthorizedOperatorRequest(request, env, fleet, resolved.actor);
@@ -902,15 +904,6 @@ async function handleDeviceTokens(
   }
   return json({ error: "method not allowed" }, 405);
 }
-
-/** Catalog reads that say nothing to a machine. Commands go through /v1/sealed. */
-const SIGNED_OPERATOR_PATHS = [
-  "/v1/list_computers",
-  "/v1/set_computer_alias",
-  "/v1/get_computer",
-  "/v1/select_computer",
-  "/v1/heartbeat",
-];
 
 /** Keys, certificates and sealed messages. The hub can read none of the latter. */
 async function handleSigned(
@@ -4966,27 +4959,6 @@ function peerEndpointSpec(
       approval: "both_once",
     },
   };
-}
-
-export function isTaskPluginAction(
-  plugin: {
-    runtime?: unknown;
-    actions?: unknown;
-    action_specs?: unknown;
-  },
-  action: string,
-): boolean {
-  if (!action || !Array.isArray(plugin.actions) || !plugin.actions.includes(action)) return false;
-  const specs = plugin.action_specs;
-  const spec =
-    specs && typeof specs === "object" && !Array.isArray(specs)
-      ? (specs as Record<string, unknown>)[action]
-      : undefined;
-  if (spec !== undefined) {
-    if (!spec || typeof spec !== "object" || Array.isArray(spec)) return false;
-    return (spec as Record<string, unknown>).runtime === "task";
-  }
-  return plugin.runtime === undefined || plugin.runtime === "task";
 }
 
 function samePeerProtocol(left: PeerProtocolSnapshot, right: PeerProtocolSnapshot): boolean {

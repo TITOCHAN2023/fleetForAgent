@@ -5,9 +5,9 @@
  */
 import { randomUUID } from "node:crypto";
 import { KnownDevices, fromBase64, toBase64 } from "./keystore.mjs";
-import { officialPlugin, operationCorr } from "./operator.mjs";
+import { isTaskPluginAction, officialPlugin, operationCorr } from "./operator.mjs";
 import { newMessageId, sealCommand, signLogin } from "./trust.mjs";
-import { DESKTOP_PATHS, DESKTOP_TIMEOUT_BODY, desktopPlan, desktopWaitBudgetMs } from "../fleet-worker/src/presence.mjs";
+import { CATALOG_PATHS, DESKTOP_PATHS, DESKTOP_TIMEOUT_BODY, desktopPlan, desktopWaitBudgetMs } from "../fleet-worker/src/presence.mjs";
 
 const COMMAND_LIFE_MS = 2 * 60_000;
 const DEVICE_CACHE_MS = 60_000;
@@ -29,14 +29,6 @@ const COMMAND_PATHS = new Set([
   "/v1/plugin_result",
   ...DESKTOP_PATHS,
 ]);
-const CATALOG_PATHS = new Set([
-  "/v1/list_computers",
-  "/v1/set_computer_alias",
-  "/v1/get_computer",
-  "/v1/select_computer",
-  "/v1/heartbeat",
-]);
-
 const NAMING_PATHS = new Set(["/v1/get_computer", "/v1/select_computer"]);
 
 export class HubError extends Error {
@@ -334,7 +326,7 @@ export function createSignedClient({ store, url, fetch: send, now = Date.now }) 
     if (!["list", "install", "uninstall", "invoke"].includes(operation)) refuse({ error: "invalid plugin operation" }, 400);
     const item = body.plugin_id ? officialPlugin(body.plugin_id) : null;
     if (operation !== "list" && !item) refuse({ error: "official plugin not found" }, 404);
-    if (operation === "invoke" && !taskAction(item, String(body.action ?? "").trim())) {
+    if (operation === "invoke" && !isTaskPluginAction(item, String(body.action ?? "").trim())) {
       refuse({ error: "plugin action requires the peer runtime", code: "WRONG_PLUGIN_RUNTIME" });
     }
     const corr = randomUUID();
@@ -364,9 +356,9 @@ export function createSignedClient({ store, url, fetch: send, now = Date.now }) 
      * that the machine has no key of its own and the old way applies.
      */
     async tryRpc(path, body = {}, { signal, fingerprint } = {}) {
-      if (!CATALOG_PATHS.has(path) && !COMMAND_PATHS.has(path)) return { handled: false };
+      if (!CATALOG_PATHS.includes(path) && !COMMAND_PATHS.has(path)) return { handled: false };
       store.reload();
-      if (CATALOG_PATHS.has(path)) {
+      if (CATALOG_PATHS.includes(path)) {
         const value = await hub(path, body, { signal });
         // Callers go on with this ID, so the name must still mean the same machine.
         if (NAMING_PATHS.has(path) && value?.id) known.checkName(String(body.device_id), String(value.id));
@@ -377,10 +369,4 @@ export function createSignedClient({ store, url, fetch: send, now = Date.now }) 
       return { handled: true, value: await command(target, path, body, { signal, fingerprint }) };
     },
   };
-}
-
-function taskAction(plugin, action) {
-  if (!action || !plugin.actions?.includes(action)) return false;
-  const spec = plugin.action_specs?.[action];
-  return (spec ? spec.runtime : plugin.runtime ?? "task") === "task";
 }

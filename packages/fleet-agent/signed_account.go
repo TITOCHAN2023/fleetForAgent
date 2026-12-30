@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/TITOCHAN2023/fleetForAgent/internal/trust"
+	"github.com/TITOCHAN2023/fleetForAgent/internal/vault"
 )
 
 // A device that was given a flt_2m machine token has an owner: the root key
@@ -24,10 +25,9 @@ import (
 // trust.json and can be changed at this machine only; the hub has no say.
 
 const (
-	machineTokenPrefix = "flt_2m."
-	signedAccountFile  = "trust.json"
-	signedReplayFile   = "trust-seen"
-	signedScheme       = "Fleet-2"
+	signedAccountFile = "trust.json"
+	signedReplayFile  = "trust-seen"
+	signedScheme      = "Fleet-2"
 )
 
 // signedAccount is who this device obeys, and its own key.
@@ -58,28 +58,7 @@ type signedAccountJSON struct {
 }
 
 func isMachineToken(raw string) bool {
-	return strings.HasPrefix(strings.TrimSpace(raw), machineTokenPrefix)
-}
-
-// writePrivateFile replaces path in one step, so a crash leaves the old or the
-// new content.
-func writePrivateFile(path string, data []byte) error {
-	file, err := os.CreateTemp(filepath.Dir(path), ".private-*") // mode 0600
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	_, err = file.Write(data)
-	if err == nil {
-		err = file.Sync()
-	}
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), path)
+	return strings.HasPrefix(strings.TrimSpace(raw), trust.MachineTokenPrefix)
 }
 
 // loadSignedAccount returns nil without an error only if there is no file. Any
@@ -149,7 +128,7 @@ func (s *signedAccount) save() error {
 	if err != nil {
 		return err
 	}
-	return writePrivateFile(s.path, data)
+	return vault.WriteAtomic(s.path, data)
 }
 
 // learnRevocations takes a newer list from anywhere: the root key signed it.
@@ -334,9 +313,9 @@ func (a *Agent) signedAuthorization(ctx context.Context, wss string, client *htt
 	return signedScheme + " " + reply.Ticket, nil
 }
 
-// pairDevice pins the owner named by a machine token. The caller saves the
-// result. The hub delivers the root
+// pairDevice pins the owner named by a machine token. The hub delivers the root
 // key and certificates, and cannot replace them: the token has the fingerprint.
+// The caller saves the result.
 func pairDevice(ctx context.Context, client *http.Client, origin, path, deviceID string, enrol *trust.Identity, pin trust.Fingerprint, old *signedAccount) (*signedAccount, error) {
 	var reply struct {
 		RootKey     []byte `json:"root_key"`
@@ -433,9 +412,9 @@ func shortKey(fp trust.Fingerprint) string { return fp.String()[:12] }
 func (a *Agent) publicTokenLocked() string {
 	switch {
 	case a.signed != nil:
-		return machineTokenPrefix + shortKey(a.signed.pin)
+		return trust.MachineTokenPrefix + shortKey(a.signed.pin)
 	case a.signedOnlyLocked():
-		return machineTokenPrefix + "…"
+		return trust.MachineTokenPrefix + "…"
 	}
 	return hubTokenPublic(a.hubToken)
 }

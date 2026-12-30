@@ -47,7 +47,7 @@ export const MAX_COMMAND_LIFE_MS = 10 * 60_000;
 
 const VERSION = 2;
 const ENCAPSULATED_SIZE = 1088 + 32;
-const TOKEN_PREFIX = "flt_2m.";
+export const TOKEN_PREFIX = "flt_2m.";
 const COMMAND = "fleet/2 command";
 const RESULT = "fleet/2 result";
 const EMPTY = Buffer.alloc(0);

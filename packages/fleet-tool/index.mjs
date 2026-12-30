@@ -11,6 +11,7 @@
  *
  * No extra args → MCP stdio (Cursor / other agents). `--dev` sets FLEET_DEV=1.
  */
+import { TOKEN_PREFIX } from "./trust.mjs";
 import { homedir } from "node:os";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -70,7 +71,7 @@ function loadAgentConfigFallback(path) {
     if (hub && (process.env.FLEET_URL == null || process.env.FLEET_URL === "")) {
       process.env.FLEET_URL = hub.includes("://") ? hub : `https://${hub}`;
     }
-    if (tok && !tok.startsWith("flt_2m.") && (process.env.FLEET_TOKEN == null || process.env.FLEET_TOKEN === "")) {
+    if (tok && !tok.startsWith(TOKEN_PREFIX) && (process.env.FLEET_TOKEN == null || process.env.FLEET_TOKEN === "")) {
       process.env.FLEET_TOKEN = tok;
     }
   } catch {
@@ -185,6 +186,12 @@ async function hubRpc(path, body, { timed = false, signal } = {}) {
     return wrapTransportRpc(relayed, isDeviceTransportPath(path) ? "ws" : null);
   });
 }
+
+const ROOM_NOTE =
+  "\nFleet Room tools use this Agent identity, never account-owner authority. MCP registration alone does not make an Agent remotely callable. Room contents stay on their leader; retain requestId for uncertain writes and follow message pagination before replying against contextRev.";
+const OWN_KEYS_NOTE = signed
+  ? "\nThis computer signs commands with the user's own key. A machine without a key of its own is refused until the user runs the `fleet-tool legacy` command from the error; never run it for them. Direct connections, file transfer, port forwarding and Rooms do not work yet with machines that have their own key."
+  : "";
 
 if (argv.length) {
   void cli(argv).catch((err) => {
@@ -369,7 +376,7 @@ function mcp() {
             protocolVersion: "2024-11-05",
             capabilities: { tools: {}, prompts: {} },
             serverInfo: { name: "fleet", version: FLEET_VERSION },
-            instructions: MCP_INSTRUCTIONS + "\nFleet Room tools use this Agent identity, never account-owner authority. MCP registration alone does not make an Agent remotely callable. Room contents stay on their leader; retain requestId for uncertain writes and follow message pagination before replying against contextRev.",
+            instructions: MCP_INSTRUCTIONS + OWN_KEYS_NOTE + (token ? ROOM_NOTE : ""),
           });
           continue;
         }

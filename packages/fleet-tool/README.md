@@ -22,7 +22,7 @@ fleet-tool run <device_id> 'uname -a'
 
 | Command | |
 |---|---|
-| `fleet-tool init [--restore]` | make the owner key, or bring it back from the 24 words |
+| `fleet-tool init [--restore] [--replace]` | make the owner key, or bring it back from the 24 words. `--replace` gives the account another owner key and disconnects every machine of the old one |
 | `fleet-tool keys` | show the keys and machine tokens of this computer |
 | `fleet-tool token <label> [--days N]` | make a machine token. It can add machines and control none |
 | `fleet-tool join <owner key>` | ask to control machines from another computer; it shows a code |

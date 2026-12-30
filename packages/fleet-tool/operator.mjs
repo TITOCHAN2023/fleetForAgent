@@ -101,6 +101,15 @@ export function shQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
+/** Whether an action runs as a task. The others need the peer runtime. */
+export function isTaskPluginAction(plugin, action) {
+  if (!action || !Array.isArray(plugin.actions) || !plugin.actions.includes(action)) return false;
+  const specs = plugin.action_specs;
+  const spec = specs && typeof specs === "object" && !Array.isArray(specs) ? specs[action] : undefined;
+  if (spec !== undefined) return spec?.runtime === "task";
+  return plugin.runtime === undefined || plugin.runtime === "task";
+}
+
 export const MCP_INSTRUCTIONS =
   "Fleet: remote Windows/Linux/macOS machines via a cloud hub. list_computers, then set_computer (or pass device_id). run waits up to 30s; if the text is still running, call wait — do not run again. After a lost response or session restart, use recover_session/get_result to inspect actual device state. Unknown is not failure or permission to retry; never rerun automatically. Recovery restores handles and observations, not shell variables or dead processes. Official plugin execution and software changes follow the target Agent permit: off refuses, ask prompts locally, allow runs without another click; poll get_plugin_task with its corr. start_file_transfer creates direct-only file transfer; Tool endpoints require this local stdio process, while device-to-device also works through remote MCP. Hub tokens are flt_1 values minted in website Settings. Stdio uses Fleet-OAEP; remote /mcp uses Streamable HTTP and /mcp/sse keeps classic SSE compatibility. Desktop: GUI steps are the slowest path. Use run or a plugin for anything a command can do (open an app or URL, find or edit files, change settings, read text), and keep desktop_* for what only the screen can do. desktop_action already returns the post-action screenshot, so do not call desktop_screenshot after it. Prefer keyboard shortcuts and type over many clicks. On interrupted_by_user, a person is at the machine: wait at least retry_after_ms, take a new screenshot and re-plan; stop if they are still working. On a vetoed confirm, never retry that action automatically: ask the user. On a desktop TIMEOUT the outcome is unknown: screenshot before doing anything else.";
 

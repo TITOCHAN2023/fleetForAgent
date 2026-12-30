@@ -23,7 +23,6 @@ import fleetWorker, {
   FLEET_SESSION_IDLE_MS,
   FLEET_SESSION_MAX_AGE_MS,
   FleetDO,
-  isTaskPluginAction,
   MCP_HTTP_TOUCH_MS,
   McpDO,
   OAUTH_PENDING_LIMIT,
@@ -34,7 +33,7 @@ import fleetWorker, {
 } from "./src/index.ts";
 import { handleOAuth } from "./src/oauth.ts";
 import { MCP_SESSION_IDLE_MS, MCP_SESSION_MAX_AGE_MS } from "./src/mcp-sse.mjs";
-import { operationCorr } from "../fleet-tool/operator.mjs";
+import { isTaskPluginAction, operationCorr } from "../fleet-tool/operator.mjs";
 
 test("DeviceDO waiting for one corr wakes on persisted result without replaying run", async () => {
   const sent: Array<{ type: string; corr: string }> = [];

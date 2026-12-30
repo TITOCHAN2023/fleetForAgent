@@ -18,8 +18,8 @@ const (
 	// One part of an answer. The hub holds parts in memory until the operator
 	// collects them.
 	signedPartSize = 96 << 10
-	// signedSlots bounds how much work a hub can cause with junk.
-	signedSlots = 8
+	// maxSignedWork bounds how much work a hub can cause with junk.
+	maxSignedWork = 8
 	// signedResultWait is the longest one question for a result stays open.
 	signedResultWait = 30 * time.Second
 
@@ -68,7 +68,7 @@ func (a *Agent) caps() []string {
 			out = append(out, c)
 		}
 	}
-	return append(out, "signed_v2")
+	return out
 }
 
 // handleSignedTransport is all that a hub can make a device with an owner do.
@@ -84,7 +84,7 @@ func (a *Agent) handleSignedTransport(ctx context.Context, c *websocket.Conn, en
 			_ = a.hubSink(c)(ctx, Envelope{V: 1, Type: "pong", ID: fmt.Sprintf("%d", time.Now().UnixNano()), Corr: env.ID, T: time.Now().UnixMilli(), Body: map[string]any{}})
 		}()
 	case "sealed", "revocations":
-		slots := a.signedSlots()
+		slots := a.signedWorkSlots()
 		select {
 		case slots <- struct{}{}:
 			go func() {
@@ -126,11 +126,11 @@ func (a *Agent) revocationsFromHub(env Envelope, c *websocket.Conn) {
 	}
 }
 
-func (a *Agent) signedSlots() chan struct{} {
+func (a *Agent) signedWorkSlots() chan struct{} {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.signedBusy == nil {
-		a.signedBusy = make(chan struct{}, signedSlots)
+		a.signedBusy = make(chan struct{}, maxSignedWork)
 	}
 	return a.signedBusy
 }

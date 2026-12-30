@@ -12,13 +12,13 @@ import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 export const SEED_SIZE = 32;
 export const FINGERPRINT_SIZE = 32;
 /** Ed25519, ML-DSA-65, then X-Wing (ML-KEM-768 and X25519). */
-export const PUBLIC_KEY_SIZE = 32 + 1952 + 1184 + 32;
-export const SIGNATURE_SIZE = 64 + 3309;
+const PUBLIC_KEY_SIZE = 32 + 1952 + 1184 + 32;
+const SIGNATURE_SIZE = 64 + 3309;
 export const CLOCK_SKEW_MS = 2 * 60_000;
 /** The longest a hub can keep a revoked operator alive by withholding the news. */
 export const MAX_OPERATOR_LIFE_MS = 30 * 86_400_000;
 /** How far the clock of somebody who logs in to a hub may be off. */
-export const LOGIN_WINDOW_MS = 5 * 60_000;
+const LOGIN_WINDOW_MS = 5 * 60_000;
 
 export const CERTIFICATE = "fleet/2 certificate";
 export const REVOCATIONS = "fleet/2 revocations";

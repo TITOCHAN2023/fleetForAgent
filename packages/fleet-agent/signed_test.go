@@ -333,7 +333,7 @@ func TestSignedDeviceKeepsItsOwner(t *testing.T) {
 
 	saved, err := os.ReadFile(a.cfgPath)
 	must(t, err)
-	if strings.Contains(string(saved), machineTokenPrefix) {
+	if strings.Contains(string(saved), trust.MachineTokenPrefix) {
 		t.Fatal("the machine token must not stay on disk")
 	}
 

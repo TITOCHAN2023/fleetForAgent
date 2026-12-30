@@ -1,7 +1,3 @@
-export const SEED_SIZE: number;
-export const FINGERPRINT_SIZE: number;
-export const LOGIN_WINDOW_MS: number;
-
 export function toBase64url(bytes: Uint8Array): string;
 export function fromBase64url(text: string, what?: string): Uint8Array;
 
@@ -23,7 +19,6 @@ export class Root {
   constructor(pin: Uint8Array, key: Uint8Array);
   readonly key: PublicKey;
   revocationSeq: number;
-  isRevoked(fingerprint: Uint8Array): boolean;
   revoked(): string[];
   verifyOperator(cert: Uint8Array, now?: number): Certificate;
   verifyEnrol(cert: Uint8Array, now?: number): Certificate;

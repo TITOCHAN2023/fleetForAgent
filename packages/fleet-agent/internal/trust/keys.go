@@ -37,7 +37,8 @@ const (
 	// Version is the first byte of everything sealed.
 	Version = 2
 
-	machineTokenPrefix = "flt_2m."
+	// MachineTokenPrefix starts every machine token.
+	MachineTokenPrefix = "flt_2m."
 )
 
 // Labels keep a signature made for one purpose from being valid for another.
@@ -165,12 +166,12 @@ func MachineToken(enrolSeed []byte, root Fingerprint) (string, error) {
 		return "", fmt.Errorf("trust: seed must be %d bytes", SeedSize)
 	}
 	enc := base64.RawURLEncoding.EncodeToString
-	return machineTokenPrefix + enc(enrolSeed) + "." + enc(root[:]) + "." + enc(tokenChecksum(enrolSeed, root[:])), nil
+	return MachineTokenPrefix + enc(enrolSeed) + "." + enc(root[:]) + "." + enc(tokenChecksum(enrolSeed, root[:])), nil
 }
 
 func ParseMachineToken(token string) (enrolSeed []byte, root Fingerprint, err error) {
 	bad := errors.New("trust: not a machine token, or it was copied incompletely")
-	rest, ok := strings.CutPrefix(strings.TrimSpace(token), machineTokenPrefix)
+	rest, ok := strings.CutPrefix(strings.TrimSpace(token), MachineTokenPrefix)
 	parts := strings.Split(rest, ".")
 	if !ok || len(parts) != 3 {
 		return nil, root, bad

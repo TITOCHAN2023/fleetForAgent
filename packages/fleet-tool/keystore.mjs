@@ -16,7 +16,7 @@ import {
   toBase64url,
 } from "./trust.mjs";
 
-const RENEW_BEFORE_MS = 10 * 86_400_000;
+export const RENEW_BEFORE_MS = 10 * 86_400_000;
 const LOCK_WAIT_MS = 5_000;
 const LOCK_STALE_MS = 30_000;
 

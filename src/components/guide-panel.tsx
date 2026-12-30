@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
+import { AndroidSetup } from "@/components/android-setup";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/lib/i18n/use-i18n";
 import type { MessageKey } from "@/lib/i18n/messages";
@@ -127,7 +128,7 @@ export function GuidePanel() {
   const { t, locale } = useI18n();
   const zh = locale === "zh";
   return (
-    <div className="grid gap-4">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
       <section className="rounded-xl border border-border bg-surface p-5">
         <p className="font-mono text-xs tracking-[0.22em] text-muted uppercase">{t("guide.kicker")}</p>
         <h1 className="mt-3 text-2xl font-medium tracking-tight md:text-3xl">{t("guide.title")}</h1>
@@ -212,6 +213,8 @@ export function GuidePanel() {
         <CodeBlock label="Linux" text={LINUX_CLI} />
         <p className="mt-4 max-w-2xl text-sm leading-relaxed text-muted">{t("guide.s2Ui")}</p>
       </section>
+
+      <AndroidSetup />
 
       <section className="rounded-xl border border-border bg-surface p-5">
         <h2 className="text-base font-medium">{t("guide.s3")}</h2>

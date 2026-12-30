@@ -77,6 +77,14 @@ test("guide documents real env, flags, and placeholder tokens", () => {
   assert.doesNotMatch(guide, /flt_[0-9a-f]{16,}/i);
 });
 
+test("Help explains how to connect an Android phone, and Downloads links to it", () => {
+  assert.match(src("src/components/guide-panel.tsx"), /<AndroidSetup \/>/);
+  assert.match(src("src/components/android-setup.tsx"), /id="android"/);
+  assert.match(src("src/components/android-setup.tsx"), /latest\/download\/FleetBridge-android\.apk/);
+  assert.match(src("src/components/releases-panel.tsx"), /file: "FleetBridge-android\.apk"/);
+  assert.match(src("src/components/releases-panel.tsx"), /href="\/help#android"/);
+});
+
 test("landing header and console link to /help", () => {
   assert.match(src("src/components/login-landing.tsx"), /<SiteHeader \/>/);
   assert.match(src("src/components/site-header.tsx"), /to="\/help"/);

@@ -456,7 +456,7 @@ func (a *Agent) rtcSink(s *rtcAgentSession) EnvelopeSink {
 		if !a.authRevoked && a.hubToken == token && a.hubInput == origin {
 			relay = a.relaySink
 			if relay == nil && a.ws != nil {
-				relay = wsEnvelopeSink(a.ws)
+				relay = a.hubSink(a.ws)
 			}
 		}
 		a.mu.Unlock()

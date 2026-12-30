@@ -353,7 +353,7 @@ func (a *Agent) executePlugin(ctx context.Context, sink EnvelopeSink, corr strin
 		if relay := a.relayEnvelopeSink(); relay != nil {
 			_ = relay(context.Background(), Envelope{
 				V: 1, Type: "ping", ID: fmt.Sprintf("%d", time.Now().UnixNano()), T: time.Now().UnixMilli(),
-				Body: map[string]any{"agent_ver": agentVersion, "caps": agentCaps()},
+				Body: map[string]any{"agent_ver": agentVersion, "caps": a.caps()},
 			})
 		}
 	}
@@ -366,7 +366,12 @@ func (a *Agent) executePlugin(ctx context.Context, sink EnvelopeSink, corr strin
 func (a *Agent) pluginReplySink(original EnvelopeSink) EnvelopeSink {
 	a.mu.Lock()
 	token, origin, socket := a.hubToken, a.hubInput, a.ws
+	signed := a.signedOnlyLocked()
 	a.mu.Unlock()
+	if signed {
+		// Sealed for one operator, it can travel over any connection.
+		return original
+	}
 	return func(ctx context.Context, env Envelope) error {
 		a.mu.Lock()
 		if a.authRevoked || a.hubToken != token || a.hubInput != origin {
@@ -375,7 +380,7 @@ func (a *Agent) pluginReplySink(original EnvelopeSink) EnvelopeSink {
 		}
 		relay := a.relaySink
 		if relay == nil && a.ws != nil {
-			relay = wsEnvelopeSink(a.ws)
+			relay = a.hubSink(a.ws)
 		}
 		reconnected := a.ws != socket
 		a.mu.Unlock()

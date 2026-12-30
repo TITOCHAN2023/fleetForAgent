@@ -89,6 +89,7 @@
         <p id="t-body">Enter the hub address and dial out. No inbound port.</p>
         <p id="t-stay" class="muted">Close this page anytime. The agent stays in the menu bar (Mac, next to the clock) or the tray (Windows, by the clock). Right-click to switch on/off and run policy. CLI: fleet status</p>
         <p class="muted"><span id="t-device-label">Device</span> <code id="deviceId">—</code> · <span id="t-version-label">Sandbox version</span> <code id="agentVer">—</code></p>
+        <p id="keysRow" class="muted" hidden><span id="t-owner-key">Owner key</span> <code id="ownerKey"></code><br><span id="t-device-key">Device key</span> <code id="deviceKey"></code></p>
         <div class="row" style="margin-top:12px">
           <span id="t-autoupdate">Auto-update</span>
           <button id="autoupdate">Off</button>
@@ -214,6 +215,8 @@
         $("t-room-title").textContent = roomText("房间", "ROOMS");
         $("t-settings").textContent = roomText("机器设置", "Machine settings");
         $("t-device-label").textContent = roomText("设备", "Device");
+        $("t-owner-key").textContent = roomText("主人密钥", "Owner key");
+        $("t-device-key").textContent = roomText("设备密钥", "Device key");
         $("t-version-label").textContent = roomText("Sandbox 版本", "Sandbox version");
         $("hub").setAttribute("aria-label", roomText("Hub 地址", "Hub address"));
         $("token").setAttribute("aria-label", roomText("Hub 令牌", "Hub token"));
@@ -270,6 +273,9 @@
         $("err").textContent = s.error || "";
         $("deviceId").textContent = s.deviceId || "—";
         $("agentVer").textContent = s.agentVer || "—";
+        $("keysRow").hidden = !s.ownerKey;
+        $("ownerKey").textContent = s.ownerKey || "";
+        $("deviceKey").textContent = s.deviceKey || "";
         if (s.update && (s.update.phase === "error" || (s.update.phase && s.update.phase !== "idle"))) {
           $("updateMsg").textContent = (s.update.latest || "") + (s.update.phase ? " · " + s.update.phase : "") + (s.update.error ? " · " + s.update.error : "");
         } else if (s.update && s.update.latest && s.update.available) {

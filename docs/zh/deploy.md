@@ -227,6 +227,17 @@ npm run release:agent
 gh release create v0.x.0 public/dl/FleetAgent-* public/dl/fleet-agent-linux-amd64.tar.gz
 ```
 
+### Android APK
+
+GitHub Actions 里配置好两个 secret 后，发版流程会同时发布 `FleetBridge-android.apk`：`ANDROID_KEYSTORE_BASE64`（PKCS12 keystore 的 base64，密钥别名为 `fleetbridge`）和 `ANDROID_KEYSTORE_PASS`。没有配置时，Release 里不会有 APK。keystore 只生成一次，并且要备份：Android 只接受同一把密钥签名的更新，丢了以后每台手机都要卸载重装、重新配置。
+
+```bash
+keytool -genkeypair -keystore fleet-android.p12 -storetype PKCS12 -alias fleetbridge \
+  -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Fleet Bridge"
+base64 -w0 fleet-android.p12 | gh secret set ANDROID_KEYSTORE_BASE64
+gh secret set ANDROID_KEYSTORE_PASS
+```
+
 ---
 
 ## 3. 列机器、选一台、执行

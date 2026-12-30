@@ -201,6 +201,17 @@ npm run release:agent
 gh release create v0.x.0 public/dl/FleetAgent-* public/dl/fleet-agent-linux-amd64.tar.gz
 ```
 
+### Android APK
+
+The release workflow also publishes `FleetBridge-android.apk` when two GitHub Actions secrets exist: `ANDROID_KEYSTORE_BASE64` (a PKCS12 keystore whose key alias is `fleetbridge`, base64-encoded) and `ANDROID_KEYSTORE_PASS`. Without them the release has no APK. Create the keystore once and keep a backup: Android only updates an app signed with the same key, so losing it means every phone has to uninstall and set up again.
+
+```bash
+keytool -genkeypair -keystore fleet-android.p12 -storetype PKCS12 -alias fleetbridge \
+  -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Fleet Bridge"
+base64 -w0 fleet-android.p12 | gh secret set ANDROID_KEYSTORE_BASE64
+gh secret set ANDROID_KEYSTORE_PASS
+```
+
 ---
 
 ## 3. List machines, pick one, run

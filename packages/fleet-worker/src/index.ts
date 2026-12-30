@@ -4792,6 +4792,33 @@ function fleetChallenge(fleet: DurableObjectStub, kid: string, aud: string) {
   return fleet.fetch(new Request(`https://fleet/challenge?${q}`));
 }
 
+/** A login made with a user-held key. A machine's opens its connection, an operator's the rest. */
+async function resolveTicket(
+  ticket: string,
+  fleet: DurableObjectStub,
+  allowDevice: boolean,
+  allowSigned: boolean,
+): Promise<Resolved> {
+  if (!allowSigned) {
+    return { error: "this route does not take a login made with your own key", status: 403 };
+  }
+  const response = await fleet.fetch(
+    new Request("https://fleet/resolve-ticket", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ticket }),
+    }),
+  );
+  const data = (await response.json()) as Actor & { error?: string };
+  if (!response.ok || !data.id) {
+    return { error: data.error || "login expired", status: response.status, code: "LOGIN_EXPIRED" };
+  }
+  if ((data.role === "device") !== allowDevice) {
+    return { error: DEVICE_TOKEN_DENIED, status: 403, code: DEVICE_TOKEN_CODE };
+  }
+  return { actor: data };
+}
+
 /**
  * Machine tokens are refused unless the route opts in, so a new route is closed
  * to them by default.
@@ -4802,27 +4829,7 @@ async function resolveActor(
   { allowDevice = false, allowSigned = allowDevice } = {},
 ): Promise<Resolved> {
   const auth = parseAuthorization(request.headers.get("authorization"));
-  if (auth.kind === "ticket") {
-    if (!allowSigned) {
-      return { error: "this route does not take a login made with your own key", status: 403 };
-    }
-    const response = await fleet.fetch(
-      new Request("https://fleet/resolve-ticket", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ticket: auth.token }),
-      }),
-    );
-    const data = (await response.json()) as Actor & { error?: string };
-    if (!response.ok || !data.id) {
-      return { error: data.error || "login expired", status: response.status, code: "LOGIN_EXPIRED" };
-    }
-    // A machine's ticket opens its connection. An operator's opens the rest.
-    if ((data.role === "device") !== allowDevice) {
-      return { error: DEVICE_TOKEN_DENIED, status: 403, code: DEVICE_TOKEN_CODE };
-    }
-    return { actor: data };
-  }
+  if (auth.kind === "ticket") return resolveTicket(auth.token, fleet, allowDevice, allowSigned);
   if (auth.kind === "oaep") {
     const wrapRes = await fleet.fetch(
       new Request("https://fleet/resolve-wrap", {

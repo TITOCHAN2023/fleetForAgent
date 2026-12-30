@@ -256,6 +256,8 @@
           headers: body ? { "content-type": "application/json" } : undefined,
           body: body ? JSON.stringify(body) : undefined,
         });
+        // A refusal is plain text. Show it with the unchanged state.
+        if (!res.ok && body) return { ...(await api("/api/state")), error: (await res.text()).trim() };
         return res.json();
       }
       function render(s) {

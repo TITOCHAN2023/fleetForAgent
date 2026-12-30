@@ -88,6 +88,51 @@ func fetchAndroidPushToken() (string, string) {
 	return provider, token
 }
 
+const (
+	// emptyWakeGrace is how long a woken device waits for a signed command.
+	emptyWakeGrace   = time.Minute
+	emptyWakesBefore = 3
+	maxWakeMute      = time.Hour
+)
+
+// wakeCheck stops a hub from draining the battery with wake-ups that bring no
+// signed command. It applies to devices with an owner; others cannot tell a real
+// command from an invented one. a.mu guards it.
+type wakeCheck struct {
+	wokenAt time.Time // zero unless a wake-up still owes a command
+	empty   int
+	mute    time.Time
+}
+
+func (w *wakeCheck) reset() { *w = wakeCheck{} }
+
+func (w *wakeCheck) muted(now time.Time) bool { return now.Before(w.mute) }
+
+func (w *wakeCheck) overdue(now time.Time) bool {
+	return !w.wokenAt.IsZero() && now.Sub(w.wokenAt) >= emptyWakeGrace
+}
+
+// slept counts a wake-up that brought nothing. From the third in a row on,
+// wake-ups are ignored for a minute, then two, up to an hour.
+func (w *wakeCheck) slept(now time.Time) {
+	if w.wokenAt.IsZero() {
+		return
+	}
+	w.wokenAt = time.Time{}
+	w.empty++
+	if over := w.empty - emptyWakesBefore; over >= 0 {
+		w.mute = now.Add(min(maxWakeMute, time.Minute<<min(over, 6)))
+	}
+}
+
+// noteSignedCommand: the owner is really there.
+func (a *Agent) noteSignedCommand() {
+	a.mu.Lock()
+	a.lastActivity = time.Now()
+	a.wakeCheck.reset()
+	a.mu.Unlock()
+}
+
 func (a *Agent) noteActivity() {
 	a.mu.Lock()
 	a.lastActivity = time.Now()
@@ -105,13 +150,26 @@ func (a *Agent) signalWakeLocked() {
 
 func (a *Agent) wakeFromSleep() (alreadyOnline bool) {
 	a.mu.Lock()
-	a.lastActivity = time.Now()
 	if a.ws != nil && a.conn == "online" {
+		// Only a signed command shows that the owner needs the phone awake.
+		if !a.signedOnlyLocked() {
+			a.lastActivity = time.Now()
+		}
 		a.sleeping = false
 		a.mu.Unlock()
 		return true
 	}
 	wasSleeping := a.sleeping || a.conn == "sleeping"
+	if wasSleeping && a.signedOnlyLocked() {
+		now := time.Now()
+		if a.wakeCheck.muted(now) {
+			a.log("warn", "wake-up ignored: the last ones brought no signed command")
+			a.mu.Unlock()
+			return false
+		}
+		a.wakeCheck.wokenAt = now
+	}
+	a.lastActivity = time.Now()
 	a.sleeping = false
 	if a.conn == "sleeping" {
 		a.conn = "offline"
@@ -154,6 +212,10 @@ func (a *Agent) idleSleepLoop(ctx context.Context, c *websocket.Conn) {
 				return
 			}
 			idleFor := time.Since(a.lastActivity)
+			if a.wakeCheck.overdue(time.Now()) {
+				idleFor = idleAfter
+			}
+			idleSince := a.lastActivity
 			sup := a.panes
 			hasPending := a.pending != nil || a.desktopPending != nil
 			a.mu.Unlock()
@@ -191,11 +253,12 @@ func (a *Agent) idleSleepLoop(ctx context.Context, c *websocket.Conn) {
 			time.Sleep(250 * time.Millisecond)
 
 			a.mu.Lock()
-			if a.ws != c || time.Since(a.lastActivity) < idleAfter {
+			if a.ws != c || a.lastActivity != idleSince {
 				a.mu.Unlock()
 				continue
 			}
 			a.sleeping = true
+			a.wakeCheck.slept(time.Now())
 			a.conn = "sleeping"
 			a.ws = nil
 			cancelWS := a.cancel

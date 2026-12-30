@@ -29,7 +29,7 @@ test("hub site explains multi-os fleet and ships a Help page", () => {
   assert.match(html, /fleet-theme/);
   assert.match(html, /data-theme-set="system"/);
   assert.match(html, /FLEET_URL=/);
-  assert.match(html, /npx -y https:\/\/fleet\.ginfo\.cc\/fleet-tool\.tgz/);
+  assert.match(html, /npx -y https:\/\/github\.com\/TITOCHAN2023\/fleetForAgent\/releases\/download\/v[\d.]+\/fleet-tool-[\d.]+\.tgz/);
   assert.doesNotMatch(html, /node packages\/fleet-tool\/index\.mjs/);
   assert.match(
     readFileSync(join(dirname(fileURLToPath(import.meta.url)), "public/_headers"), "utf8"),
@@ -216,7 +216,7 @@ test("tokenless Settings configs stay copyable and omit every token field", () =
   `)(state);
 
   const tokenless = setup("https://fleet.ginfo.cc", "");
-  assert.match(tokenless, /fleet-tool\.tgz/);
+  assert.match(tokenless, /fleet-tool-[\d.]+\.tgz/);
   assert.match(tokenless, /&quot;type&quot;: &quot;http&quot;/);
   assert.match(tokenless, /https:\/\/fleet\.ginfo\.cc\/mcp/);
   assert.match(tokenless, /\/mcp\/sse/);

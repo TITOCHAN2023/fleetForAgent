@@ -1,3 +1,4 @@
+import { FLEET_TOOL_TGZ } from "@/lib/fleet/tool-package";
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
@@ -7,8 +8,7 @@ import { useI18n } from "@/lib/i18n/use-i18n";
 import type { MessageKey } from "@/lib/i18n/messages";
 
 const HUB = "https://fleet.ginfo.cc";
-const TOOL_TGZ = `${HUB}/fleet-tool.tgz`;
-const NPX = `npx -y ${TOOL_TGZ}`;
+const NPX = `npx -y ${FLEET_TOOL_TGZ}`;
 
 const MCP_TOOLS: { name: string; key: MessageKey }[] = [
   { name: "list_computers", key: "guide.tool.list_computers" },
@@ -46,7 +46,7 @@ const CURSOR_MCP = `{
   "mcpServers": {
     "fleet": {
       "command": "npx",
-      "args": ["-y", "${TOOL_TGZ}"]
+      "args": ["-y", "${FLEET_TOOL_TGZ}"]
     }
   }
 }`;
@@ -55,7 +55,7 @@ const CURSOR_MCP_ENV = `{
   "mcpServers": {
     "fleet": {
       "command": "npx",
-      "args": ["-y", "${TOOL_TGZ}"],
+      "args": ["-y", "${FLEET_TOOL_TGZ}"],
       "env": {
         "FLEET_URL": "${HUB}",
         "FLEET_TOKEN": "flt_..."

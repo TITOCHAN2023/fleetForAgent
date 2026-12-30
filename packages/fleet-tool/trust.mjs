@@ -4,153 +4,53 @@
  * Go counterpart; both must read trust-vectors.json.
  *
  * Every operation is hybrid: a signature needs Ed25519 and ML-DSA-65, and
- * encryption combines X25519 with ML-KEM-768 (X-Wing).
+ * encryption combines X25519 with ML-KEM-768 (X-Wing). trust-core.mjs has the
+ * part that needs no private key.
  */
 import {
   createCipheriv,
   createDecipheriv,
-  createHash,
   createHmac,
   createPrivateKey,
   createPublicKey,
   hkdfSync,
   randomBytes,
   sign as edSign,
-  timingSafeEqual,
-  verify as edVerify,
 } from "node:crypto";
 import { ml_kem768_x25519 as xwing } from "@noble/post-quantum/hybrid.js";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
+import {
+  CERTIFICATE,
+  CLOCK_SKEW_MS,
+  FINGERPRINT_SIZE,
+  MAX_REVOCATIONS,
+  PublicKey,
+  REVOCATIONS,
+  Reader,
+  SEED_SIZE,
+  checkCertificate,
+  clock,
+  encode,
+  fail,
+  isText,
+  labelled,
+  same,
+  sha256,
+  signRecord,
+  sized,
+  splitRecord,
+} from "./trust-core.mjs";
 
-export const SEED_SIZE = 32;
-export const FINGERPRINT_SIZE = 32;
-/** Ed25519, ML-DSA-65, then X-Wing (ML-KEM-768 and X25519). */
-export const PUBLIC_KEY_SIZE = 32 + 1952 + 1184 + 32;
-export const SIGNATURE_SIZE = 64 + 3309;
+export { MAX_OPERATOR_LIFE_MS, PublicKey, Root, fromBase64url, signLogin, toBase64url } from "./trust-core.mjs";
+
 export const MAX_COMMAND_LIFE_MS = 10 * 60_000;
-export const CLOCK_SKEW_MS = 2 * 60_000;
-/** The longest a hub can keep a revoked operator alive by withholding the news. */
-export const MAX_OPERATOR_LIFE_MS = 30 * 86_400_000;
 
 const VERSION = 2;
-const SIGN_KEY_SIZE = 32 + 1952;
 const ENCAPSULATED_SIZE = 1088 + 32;
-const MAX_REVOCATIONS = 4096;
-const TOKEN_PREFIX = "flt_2m.";
-const CERTIFICATE = "fleet/2 certificate";
-const REVOCATIONS = "fleet/2 revocations";
+export const TOKEN_PREFIX = "flt_2m.";
 const COMMAND = "fleet/2 command";
 const RESULT = "fleet/2 result";
 const EMPTY = Buffer.alloc(0);
-
-const sha256 = (data) => createHash("sha256").update(data).digest();
-const labelled = (label, message) => Buffer.concat([Buffer.from(label), Buffer.of(0), message]);
-const same = (a, b) => a.length === b.length && timingSafeEqual(a, b);
-
-function fail(message) {
-  throw new Error(`trust: ${message}`);
-}
-
-function sized(bytes, size, what) {
-  if (!(bytes instanceof Uint8Array) || bytes.length !== size) fail(`${what} must be ${size} bytes`);
-  return Buffer.from(bytes);
-}
-
-// Records: each field is a 4-byte big-endian length and its bytes; integers are
-// 8 bytes. A signature covers the bytes as received.
-
-function encode(...fields) {
-  const parts = [];
-  for (const field of fields) {
-    let bytes = field;
-    if (typeof field === "string") bytes = Buffer.from(field);
-    else if (typeof field === "number") {
-      if (!Number.isSafeInteger(field) || field < 0) fail("bad integer");
-      bytes = Buffer.alloc(8);
-      bytes.writeBigUInt64BE(BigInt(field));
-    }
-    const length = Buffer.alloc(4);
-    length.writeUInt32BE(bytes.length);
-    parts.push(length, bytes);
-  }
-  return Buffer.concat(parts);
-}
-
-/** Names are printable ASCII, so both implementations, and people, see the same one. */
-const isText = (value) => typeof value === "string" && !/[^!-~]/.test(value);
-
-/** The clock must be a number: any comparison with NaN would pass as "not expired". */
-function clock(now) {
-  if (!Number.isSafeInteger(now) || now < 0) fail("bad time");
-  return now;
-}
-
-class Reader {
-  constructor(bytes) {
-    this.rest = Buffer.from(bytes);
-  }
-  bytes(size) {
-    if (this.rest.length < 4) fail("malformed record");
-    const end = 4 + this.rest.readUInt32BE(0);
-    if (end > this.rest.length) fail("malformed record");
-    const field = this.rest.subarray(4, end);
-    this.rest = this.rest.subarray(end);
-    if (size !== undefined && field.length !== size) fail("malformed record");
-    return field;
-  }
-  text() {
-    const value = this.bytes().toString("latin1");
-    if (!isText(value)) fail("malformed record");
-    return value;
-  }
-  int() {
-    const value = this.bytes(8).readBigUInt64BE();
-    if (value > BigInt(Number.MAX_SAFE_INTEGER)) fail("malformed record");
-    return Number(value);
-  }
-  end() {
-    if (this.rest.length) fail("malformed record");
-  }
-}
-
-function splitRecord(raw) {
-  const reader = new Reader(raw);
-  const record = [reader.bytes(), reader.bytes()];
-  reader.end();
-  return record;
-}
-
-const signRecord = (identity, label, body) => encode(body, identity.sign(label, body));
-
-/**
- * Verifies hybrid signatures and receives encrypted messages. The fingerprint
- * covers both parts: otherwise somebody could pair a known signing key with an
- * encryption key of their own and read along.
- */
-export class PublicKey {
-  #ed;
-  constructor(raw) {
-    this.bytes = sized(raw, PUBLIC_KEY_SIZE, "public key");
-    this.fingerprint = sha256(labelled("fleet/2 key", this.bytes));
-    this.#ed = createPublicKey({
-      key: { kty: "OKP", crv: "Ed25519", x: this.bytes.subarray(0, 32).toString("base64url") },
-      format: "jwk",
-    });
-  }
-  verify(label, message, signature) {
-    const m = labelled(label, message);
-    if (
-      signature.length !== SIGNATURE_SIZE ||
-      !edVerify(null, m, this.#ed, signature.subarray(0, 64)) ||
-      !ml_dsa65.verify(signature.subarray(64), m, this.bytes.subarray(32, SIGN_KEY_SIZE))
-    ) {
-      fail("bad signature");
-    }
-  }
-  encapsulate() {
-    return xwing.encapsulate(this.bytes.subarray(SIGN_KEY_SIZE));
-  }
-}
 
 const ED25519_PKCS8 = Buffer.from("302e020100300506032b657004220420", "hex");
 
@@ -216,21 +116,6 @@ export function parseMachineToken(token) {
   return { enrolSeed: raw[0], root: raw[1] };
 }
 
-/** The rules that do not depend on who signed. */
-function checkCertificate(cert) {
-  const device = cert.role === "device";
-  if (!device && cert.role !== "operator" && cert.role !== "enrol") fail(`unknown role "${cert.role}"`);
-  if (cert.role === "operator" && !cert.expires) fail("an operator certificate needs an end");
-  if (cert.expires && cert.expires <= cert.issuedAt) fail("certificate ends before it starts");
-  if (cert.role === "operator" && cert.expires - cert.issuedAt > MAX_OPERATOR_LIFE_MS) {
-    fail("operator certificate lasts too long");
-  }
-  if (!isText(cert.deviceId) || device !== (cert.deviceId !== "") || cert.deviceId.length > 128) {
-    fail("wrong device id in certificate");
-  }
-  return cert;
-}
-
 function issue(issuer, { role, key, deviceId = "", issuedAt, expires = 0 }) {
   checkCertificate({ role, deviceId, issuedAt: clock(issuedAt), expires });
   const body = encode(role, issuer.fingerprint, key.bytes, deviceId, issuedAt, expires);
@@ -252,82 +137,6 @@ export function issueRevocations(root, seq, fingerprints) {
   if (!(seq >= 1) || fingerprints.length > MAX_REVOCATIONS) fail("bad revocation list");
   const keys = fingerprints.map((fp) => sized(fp, FINGERPRINT_SIZE, "fingerprint"));
   return signRecord(root, REVOCATIONS, encode(root.fingerprint, seq, Buffer.concat(keys)));
-}
-
-/** The pinned owner of an account, with the newest revocations known. */
-export class Root {
-  #revoked = new Set();
-  revocationSeq = 0;
-
-  /** The key may come from anywhere, because the pin decides. */
-  constructor(pin, key) {
-    this.key = new PublicKey(key);
-    if (!same(this.key.fingerprint, Buffer.from(pin))) {
-      fail("root key does not match the pinned fingerprint");
-    }
-  }
-
-  #verify(raw, issuer, role, now) {
-    clock(now);
-    const [body, signature] = splitRecord(raw);
-    issuer.verify(CERTIFICATE, body, signature);
-    const reader = new Reader(body);
-    const cert = {
-      role: reader.text(),
-      issuer: reader.bytes(FINGERPRINT_SIZE),
-      key: new PublicKey(reader.bytes()),
-      deviceId: reader.text(),
-      issuedAt: reader.int(),
-      expires: reader.int(),
-    };
-    reader.end();
-    checkCertificate(cert);
-    if (cert.role !== role) fail(`certificate is for role ${cert.role}, not ${role}`);
-    if (!same(cert.issuer, issuer.fingerprint)) fail("certificate names another issuer");
-    if (cert.expires && now >= cert.expires) fail(`${role} certificate expired`);
-    if (this.#revoked.has(cert.key.fingerprint.toString("hex"))) fail(`${role} key was revoked`);
-    return cert;
-  }
-
-  verifyOperator(cert, now = Date.now()) {
-    return this.#verify(cert, this.key, "operator", now);
-  }
-
-  verifyEnrol(cert, now = Date.now()) {
-    return this.#verify(cert, this.key, "enrol", now);
-  }
-
-  /** Checks root -> enrolment key -> device. */
-  verifyDevice(enrolCert, deviceCert, now = Date.now()) {
-    return this.#verify(deviceCert, this.verifyEnrol(enrolCert, now).key, "device", now);
-  }
-
-  /** Accepts only a newer list, so nobody can undo a revocation seen here. */
-  updateRevocations(raw) {
-    const [body, signature] = splitRecord(raw);
-    this.key.verify(REVOCATIONS, body, signature);
-    const reader = new Reader(body);
-    const issuer = reader.bytes(FINGERPRINT_SIZE);
-    const seq = reader.int();
-    const joined = reader.bytes();
-    reader.end();
-    if (
-      !same(issuer, this.key.fingerprint) ||
-      joined.length % FINGERPRINT_SIZE ||
-      joined.length > MAX_REVOCATIONS * FINGERPRINT_SIZE
-    ) {
-      fail("malformed record");
-    }
-    if (seq <= this.revocationSeq) {
-      fail(`revocation list ${seq} is not newer than ${this.revocationSeq}`);
-    }
-    const next = new Set();
-    for (let i = 0; i < joined.length; i += FINGERPRINT_SIZE) {
-      next.add(joined.subarray(i, i + FINGERPRINT_SIZE).toString("hex"));
-    }
-    this.#revoked = next;
-    this.revocationSeq = seq;
-  }
 }
 
 // HPKE (RFC 9180) base mode for one message, with the KEM X-Wing (0x647a),

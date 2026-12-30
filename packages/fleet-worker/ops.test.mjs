@@ -345,7 +345,7 @@ test("worker gates /ops before assets and /v1/ops before the catch-all actor", (
   const assets = worker.indexOf("env.ASSETS.fetch");
   const overview = worker.indexOf('url.pathname === "/v1/ops/overview"');
   const catchAll = worker.search(
-    /^\s{4}const resolved = await resolveActor\(request, fleet\);\r?\n\s{4}if \(!resolved\.actor\) return deny\(resolved\);/m,
+    /^\s{4}const resolved = await resolveActor\(request, fleet, \{ allowSigned: signedRead \}\);\r?\n\s{4}if \(!resolved\.actor\) return deny\(resolved\);/m,
   );
   assert.ok(ops !== -1 && ops < assets);
   assert.ok(overview !== -1 && overview < catchAll);

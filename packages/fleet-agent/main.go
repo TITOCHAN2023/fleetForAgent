@@ -33,7 +33,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 )
 
-var agentVersion = "0.6.13"
+var agentVersion = "0.7.0"
 
 //go:embed ui/index.html
 var uiHTML []byte
@@ -119,7 +119,7 @@ func (a *Agent) relayEnvelopeSink() EnvelopeSink {
 	if a.ws == nil {
 		return nil
 	}
-	return wsEnvelopeSink(a.ws)
+	return a.hubSink(a.ws)
 }
 
 type State struct {
@@ -127,6 +127,8 @@ type State struct {
 	Permit          Permit             `json:"permit"`
 	HubInput        string             `json:"hubInput"`
 	HubToken        string             `json:"hubToken"`
+	OwnerKey        string             `json:"ownerKey,omitempty"`
+	DeviceKey       string             `json:"deviceKey,omitempty"`
 	DeviceID        string             `json:"deviceId"`
 	AgentVer        string             `json:"agentVer"`
 	WSS             string             `json:"wss"`
@@ -167,6 +169,10 @@ type Agent struct {
 	permit                   Permit
 	hubInput                 string
 	hubToken                 string
+	signed                   *signedAccount
+	signedErr                error
+	signedBusy               chan struct{}
+	wakeCheck                wakeCheck
 	authKid                  string
 	authRevoked              bool
 	deviceID                 string
@@ -258,7 +264,11 @@ func (a *Agent) snapshot() State {
 
 func (a *Agent) publicSnapshot() State {
 	s := a.snapshot()
-	s.HubToken = hubTokenPublic(s.HubToken)
+	s.HubToken = a.publicTokenLocked()
+	if a.signed != nil {
+		s.OwnerKey = a.signed.pin.String()
+		s.DeviceKey = a.signed.device.Fingerprint().String()
+	}
 	a.activityMu.Lock()
 	s.ActivityError = a.activityError
 	s.HostAuditHealth = a.hostObservations.Health()
@@ -307,12 +317,16 @@ func (a *Agent) save() {
 }
 
 func (a *Agent) load() {
+	a.loadSigned()
 	b, err := os.ReadFile(a.cfgPath)
 	if err != nil {
 		a.permit = PermitAsk
 		a.deviceID = newDeviceID()
 		a.autoUpdate = false
 		a.applyEnv(false)
+		if a.signed != nil {
+			a.deviceID = a.signed.deviceID
+		}
 		a.save()
 		return
 	}
@@ -344,6 +358,9 @@ func (a *Agent) load() {
 		a.deviceID = newDeviceID()
 	}
 	a.applyEnv(true)
+	if a.signed != nil {
+		a.deviceID = a.signed.deviceID
+	}
 	a.save()
 }
 
@@ -360,7 +377,7 @@ func (a *Agent) applyEnv(hadCfg bool) {
 	if v := firstNonEmpty(os.Getenv("FLEET_URL"), os.Getenv("FLEET_HUB")); v != "" {
 		a.hubInput = v
 	}
-	if v := firstNonEmpty(os.Getenv("FLEET_TOKEN"), os.Getenv("FLEET_HUB_TOKEN")); v != "" {
+	if v := firstNonEmpty(os.Getenv("FLEET_TOKEN"), os.Getenv("FLEET_HUB_TOKEN")); v != "" && a.envTokenAllowed(v) {
 		a.hubToken = v
 	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("FLEET_ENABLED"))) {
@@ -407,6 +424,7 @@ func normalizeHub(raw string) (wss string, err error) {
 func (a *Agent) setEnabled(on bool) {
 	a.mu.Lock()
 	a.enabled = on
+	a.wakeCheck.reset()
 	if !on {
 		a.hostObservations.Stop("device_disabled")
 	}
@@ -430,6 +448,7 @@ func (a *Agent) setPermit(p Permit) {
 	a.mu.Lock()
 	if p == PermitOff || p == PermitAsk || p == PermitAllow {
 		a.permit = p
+		a.wakeCheck.reset()
 		a.desktopShotGranted = false
 		a.desktopInputGranted = false
 		a.desktopPending = nil
@@ -457,7 +476,7 @@ func (a *Agent) setPermit(p Permit) {
 	if ws != nil {
 		_ = wsjson.Write(context.Background(), ws, Envelope{
 			V: 1, Type: "ping", ID: fmt.Sprintf("%d", time.Now().UnixNano()), T: time.Now().UnixMilli(),
-			Body: map[string]any{"agent_ver": agentVersion, "permit": string(p), "caps": agentCaps()},
+			Body: map[string]any{"agent_ver": agentVersion, "permit": string(p), "caps": a.caps()},
 		})
 	}
 }
@@ -539,7 +558,14 @@ func (a *Agent) connect(hub string) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
 	tok := a.hubToken
-	if tok == "" {
+	signedOnly := a.signedOnlyLocked()
+	if signedOnly {
+		// Opened while the hub was still trusted. Nothing else closes them if
+		// the old connection is already gone.
+		go closeRTCSessions(a.takeRTCSessionsLocked())
+		go cancelPluginPeers(a.takePluginPeersLocked())
+	}
+	if tok == "" && !signedOnly {
 		tok = os.Getenv("FLEET_HUB_TOKEN")
 	}
 	deviceID := a.deviceID
@@ -564,7 +590,12 @@ func (a *Agent) connect(hub string) error {
 			break
 		}
 		challengeClient, challengeTr := newHubHTTPClient(route, 15*time.Second)
-		auth, err := highSecAuthorizationWithClient(ctx, wss, tok, challengeClient)
+		var auth string
+		if signedOnly {
+			auth, err = a.signedAuthorization(ctx, wss, challengeClient)
+		} else {
+			auth, err = highSecAuthorizationWithClient(ctx, wss, tok, challengeClient)
+		}
 		challengeTr.CloseIdleConnections()
 		if err != nil {
 			connectErr = err
@@ -648,17 +679,19 @@ func (a *Agent) connect(hub string) error {
 		a.log("info", fmt.Sprintf("online id=%s via %s", deviceID, usedRoute.label()))
 	}
 	a.save()
+	permit := string(a.permit)
+	a.mu.Unlock()
+	caps := a.caps()
 	helloBody := map[string]any{
 		"os":        osKind(),
 		"arch":      runtime.GOARCH,
 		"hostname":  deviceName(),
-		"caps":      agentCaps(),
+		"caps":      caps,
 		"agent_ver": agentVersion,
-		"permit":    string(a.permit),
+		"permit":    permit,
 		"egress":    "internet",
 		"device_id": deviceID,
 	}
-	a.mu.Unlock()
 	if provider, pushTok := fetchAndroidPushToken(); provider != "" && pushTok != "" {
 		helloBody["wake_push"] = map[string]any{"provider": provider, "token": pushTok}
 	}
@@ -831,6 +864,10 @@ func (a *Agent) readLoop(ctx context.Context, c *websocket.Conn) {
 		var env Envelope
 		if err := wsjson.Read(ctx, c, &env); err != nil {
 			return
+		}
+		if a.signedOnly() {
+			a.handleSignedTransport(ctx, c, env)
+			continue
 		}
 		switch env.Type {
 		case "hello_ok":
@@ -1178,7 +1215,7 @@ func (a *Agent) handleScreen(ctx context.Context, sink EnvelopeSink, corr, id st
 }
 
 func (a *Agent) coalesceLoop(ctx context.Context, c *websocket.Conn) {
-	defaultSink := wsEnvelopeSink(c)
+	defaultSink := a.hubSink(c)
 	android := osKind() == "android"
 	tick := time.NewTicker(pane.ScreenInterval)
 	defer tick.Stop()
@@ -1422,9 +1459,14 @@ func main() {
 		agent.sleeping = false
 		agent.lastActivity = time.Now()
 		agent.signalWakeLocked()
-		if body.Token != "" && body.Token != hubTokenPublic(agent.hubToken) && body.Token != "set" {
+		agent.wakeCheck.reset()
+		if body.Token != "" && body.Token != agent.publicTokenLocked() && body.Token != "set" {
 			changed := strings.TrimSpace(body.Token) != strings.TrimSpace(agent.hubToken)
-			agent.hubToken = body.Token
+			if err := agent.acceptTokenLocked(body.Token); err != nil {
+				agent.mu.Unlock()
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
 			if changed {
 				agent.authRevoked = false
 				agent.authKid = ""

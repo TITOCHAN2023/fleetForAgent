@@ -121,7 +121,6 @@ async function getAccessToken(sa: ServiceAccount): Promise<string> {
 export async function sendFcmWake(
   serviceAccountJson: string,
   fcmToken: string,
-  deviceId: string,
 ): Promise<{ ok: boolean; status?: number; unregistered?: boolean; error?: string }> {
   const sa = parseServiceAccount(serviceAccountJson);
   if (!sa) return { ok: false, error: "invalid FCM service account configuration" };
@@ -143,7 +142,6 @@ export async function sendFcmWake(
           },
           data: {
             type: "fleet_wake",
-            device_id: deviceId,
             ts: String(Date.now()),
           },
         },

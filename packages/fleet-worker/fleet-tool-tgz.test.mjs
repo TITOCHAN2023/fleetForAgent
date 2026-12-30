@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,11 @@ function tarballListing(tgz) {
     .map((name) => name.trim().replaceAll("\\", "/"))
     .filter(Boolean)
     .sort();
+}
+
+/** npm installs these next to the package. */
+function linkDependencies(dir) {
+  symlinkSync(join(here, "../../node_modules"), join(dir, "node_modules"), "junction");
 }
 
 function tarballFile(tgz, name) {
@@ -66,13 +71,19 @@ function assertNpmTarball(tgz) {
     "package/bin/fleet-tool-windows-job-host-amd64.exe",
     "package/bin/fleet-tool-windows-job-host-arm64.exe",
     "package/tokenv1.mjs",
+    "package/presence.mjs",
+    "package/trust-core.mjs",
+    "package/trust.mjs",
+    "package/keystore.mjs",
+    "package/signed-client.mjs",
+    "package/keys-cli.mjs",
     "package/README.md",
   ]) {
     assert.ok(listing.includes(name), `missing ${name}`);
   }
   const manifest = JSON.parse(tarballFile(tgz, "package/package.json"));
   assert.equal(manifest.name, "fleet-tool");
-  assert.equal(manifest.version, "0.6.3");
+  assert.equal(manifest.version, "0.7.0");
   assert.equal(manifest.bin?.["fleet-tool"], "./index.mjs");
   assert.equal(manifest.dependencies.ws, "8.18.3");
   assertPEMachine(tgz, "package/bin/fleet-tool-windows-job-host-amd64.exe", 0x8664);
@@ -93,7 +104,7 @@ test("packer output matches the committed tarball contents", () => {
   try {
     packFleetTool({ outFile: fresh });
     assertNpmTarball(fresh);
-    for (const name of ["package/package.json", "package/index.mjs", "package/operator.mjs", "package/rtc.mjs", "package/mcp-protocol.mjs", "package/room-client.mjs", "package/room/client.mjs", "package/room/relay.mjs", "package/file-transfer-cli.mjs", "package/file-transfer-contract.mjs", "package/file-transfer-rtc.mjs", "package/plugin-peer-api.mjs", "package/plugin-peer-plugin.mjs", "package/plugin-peer-runtime.mjs", "package/official-plugins.generated.mjs", "package/tokenv1.mjs", "package/README.md"]) {
+    for (const name of ["package/package.json", "package/index.mjs", "package/operator.mjs", "package/rtc.mjs", "package/mcp-protocol.mjs", "package/room-client.mjs", "package/room/client.mjs", "package/room/relay.mjs", "package/file-transfer-cli.mjs", "package/file-transfer-contract.mjs", "package/file-transfer-rtc.mjs", "package/plugin-peer-api.mjs", "package/plugin-peer-plugin.mjs", "package/plugin-peer-runtime.mjs", "package/official-plugins.generated.mjs", "package/tokenv1.mjs", "package/presence.mjs", "package/trust-core.mjs", "package/trust.mjs", "package/keystore.mjs", "package/signed-client.mjs", "package/keys-cli.mjs", "package/README.md"]) {
       assert.equal(tarballFile(publicTgz, name), tarballFile(fresh, name), name);
     }
     for (const name of ["package/bin/fleet-tool-windows-job-host-amd64.exe", "package/bin/fleet-tool-windows-job-host-arm64.exe"]) {
@@ -108,6 +119,7 @@ test("packed fleet-tool starts and asks for FLEET_URL / FLEET_TOKEN", () => {
   const dir = mkdtempSync(join(tmpdir(), "fleet-tool-extract-"));
   try {
     execFileSync("tar", ["-xzf", publicTgz, "-C", dir]);
+    linkDependencies(dir);
     execFileSync("node", ["--check", join(dir, "package/index.mjs")]);
     let err;
     try {
@@ -130,6 +142,7 @@ test("packed fleet-tool initializes RTC before starting its CLI", () => {
   const dir = mkdtempSync(join(tmpdir(), "fleet-tool-cli-test-"));
   try {
     execFileSync("tar", ["-xzf", publicTgz, "-C", dir]);
+    linkDependencies(dir);
     let err;
     try {
       execFileSync("node", [join(dir, "package/index.mjs"), "list"], {
@@ -153,10 +166,10 @@ test("packed fleet-tool initializes RTC before starting its CLI", () => {
 });
 
 test("Help and Settings snippets use npx, not a repo clone", () => {
-  assert.match(html, /npx -y https:\/\/fleet\.ginfo\.cc\/fleet-tool\.tgz/);
-  assert.equal((html.match(/npx -y https:\/\/fleet\.ginfo\.cc\/fleet-tool\.tgz/g) || []).length, 2);
+  const release = /npx -y https:\/\/github\.com\/TITOCHAN2023\/fleetForAgent\/releases\/download\/v[\d.]+\/fleet-tool-[\d.]+\.tgz/g;
+  assert.equal((html.match(release) || []).length, 2);
   assert.match(html, /command: "npx"/);
-  assert.match(html, /args: \["-y", base \+ "\/fleet-tool\.tgz"\]/);
+  assert.match(html, /args: \["-y", "https:\/\/github\.com\/[^"]+\/fleet-tool-[\d.]+\.tgz"\]/);
   assert.doesNotMatch(html, /node packages\/fleet-tool\/index\.mjs/);
   assert.doesNotMatch(html, /git clone/);
 });

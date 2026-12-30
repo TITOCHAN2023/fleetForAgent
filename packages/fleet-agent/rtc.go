@@ -251,7 +251,7 @@ func (a *Agent) handleRTCOffer(ctx context.Context, c *websocket.Conn, env Envel
 		return
 	}
 	a.mu.Lock()
-	if a.authRevoked || a.ws != c {
+	if a.authRevoked || a.ws != c || a.signedOnlyLocked() {
 		a.mu.Unlock()
 		return
 	}
@@ -348,7 +348,7 @@ func (a *Agent) newRTCSession(handshakeCtx, lifetimeCtx context.Context, sid, op
 				s.close()
 				return
 			}
-			if !ready {
+			if !ready || a.signedOnly() {
 				return
 			}
 			var env Envelope
@@ -456,7 +456,7 @@ func (a *Agent) rtcSink(s *rtcAgentSession) EnvelopeSink {
 		if !a.authRevoked && a.hubToken == token && a.hubInput == origin {
 			relay = a.relaySink
 			if relay == nil && a.ws != nil {
-				relay = wsEnvelopeSink(a.ws)
+				relay = a.hubSink(a.ws)
 			}
 		}
 		a.mu.Unlock()

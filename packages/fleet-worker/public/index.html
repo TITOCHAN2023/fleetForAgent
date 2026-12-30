@@ -906,7 +906,7 @@
           mcpServers: {
             fleet: {
               command: "npx",
-              args: ["-y", base + "/fleet-tool.tgz"],
+              args: ["-y", "https://github.com/TITOCHAN2023/fleetForAgent/releases/download/v0.7.0/fleet-tool-0.7.0.tgz"],
               env: stdioEnv,
             },
           },
@@ -1117,7 +1117,7 @@
             <p class="muted">${t("s3b")}</p>
             <pre>FLEET_URL=${origin}
 FLEET_TOKEN=flt_1.…
-npx -y https://fleet.ginfo.cc/fleet-tool.tgz</pre>
+npx -y https://github.com/TITOCHAN2023/fleetForAgent/releases/download/v0.7.0/fleet-tool-0.7.0.tgz</pre>
             <p class="muted">${label("远程 MCP 每次请求都必须携带 Authorization，包括后续会话请求。Session ID 不能代替凭据；只在初始化时认证的旧客户端需要升级或调整配置。", "Remote MCP requires Authorization on every request, including session continuation. A Session ID is not a credential; clients authenticating only initialization need an update or configuration change.")}</p>
             <h2>${label("权限与任务恢复", "Permissions and task recovery")}</h2>
             <p class="muted">${label("默认使用 ask，需在机器上确认。allow 会允许命令和插件自动执行，具备当前系统用户的权限；Sandbox 名称不代表操作系统隔离。拿到任务 ID 后用 wait 或 get_result 查询，断线后先 recover_session，不要重复执行结果未知的任务。", "Start with ask for local confirmation. allow authorizes commands and plugins with the OS user's privileges; the Sandbox name does not promise OS isolation. Continue an existing task with wait or get_result. After a disconnect use recover_session before retrying an unknown outcome.")}</p>
@@ -1141,7 +1141,7 @@ npx -y https://fleet.ginfo.cc/fleet-tool.tgz</pre>
             <h3 style="margin-top:20px">${t("s3")}</h3><p class="muted" style="margin-top:8px">${t("s3b")}</p>
             <pre style="margin-top:12px">FLEET_URL=${origin}
 FLEET_TOKEN=flt_1.…
-npx -y https://fleet.ginfo.cc/fleet-tool.tgz</pre>
+npx -y https://github.com/TITOCHAN2023/fleetForAgent/releases/download/v0.7.0/fleet-tool-0.7.0.tgz</pre>
           </section>`;
       }
       function settingsView() {

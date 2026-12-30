@@ -1,3 +1,4 @@
+import { FLEET_TOOL_TGZ } from "@/lib/fleet/tool-package";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
@@ -374,7 +375,7 @@ function ToolsView({
         <pre className="mt-4 overflow-auto rounded-md bg-elevated p-4 font-mono text-xs text-muted">
 {`FLEET_URL=${origin || "https://your.site"}
 FLEET_TOKEN=flt_…          # generate under Settings
-npx -y https://fleet.ginfo.cc/fleet-tool.tgz`}
+npx -y ${FLEET_TOOL_TGZ}`}
         </pre>
         <ol className="mt-5 space-y-3">
           {TOOLS.map((tool) => (

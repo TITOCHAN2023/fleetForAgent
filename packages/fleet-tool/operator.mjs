@@ -7,7 +7,7 @@ import { createFileTransferPeerConfig } from "./file-transfer-contract.mjs";
  * Never create implicit hub_sessions, ~/.fleet or workspace state here.
  */
 
-export const FLEET_VERSION = "0.6.3";
+export const FLEET_VERSION = "0.7.0";
 export const CLI_CONTROL_FINGERPRINT = "fleet-cli-v1";
 
 export function createCliRpc(rawRpc) {
@@ -99,6 +99,15 @@ export const CWD_MARK = "__FLEET_META__";
 /** POSIX single-quote wrap. Do not interpolate the path. */
 export function shQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+/** Whether an action runs as a task. The others need the peer runtime. */
+export function isTaskPluginAction(plugin, action) {
+  if (!action || !Array.isArray(plugin.actions) || !plugin.actions.includes(action)) return false;
+  const specs = plugin.action_specs;
+  const spec = specs && typeof specs === "object" && !Array.isArray(specs) ? specs[action] : undefined;
+  if (spec !== undefined) return spec?.runtime === "task";
+  return plugin.runtime === undefined || plugin.runtime === "task";
 }
 
 export const MCP_INSTRUCTIONS =

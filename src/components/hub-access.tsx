@@ -1,3 +1,4 @@
+import { FLEET_TOOL_TGZ } from "@/lib/fleet/tool-package";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -13,7 +14,6 @@ function copy(text: string) {
 }
 
 type Prompt = "confirm" | "busy" | "shown" | null;
-const FLEET_TOOL_TGZ = "https://fleet.ginfo.cc/fleet-tool.tgz";
 
 function shellQuote(value: string) {
   return `'${value.replace(/'/g, `'\\''`)}'`;

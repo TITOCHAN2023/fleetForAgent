@@ -1,13 +1,54 @@
 # fleet-tool
 
-Operator client. Config is the website origin plus the hub token from Settings.
+Operator client. It signs commands on your computer with a key that only you hold.
+
+## Your own key
+
+Machines that got a token from `fleet-tool token` obey nothing but commands signed under your key. The hub forwards them encrypted. It can delay or drop them, and it cannot read, change, or invent one. Every signature combines Ed25519 with ML-DSA-65, and encryption combines X25519 with ML-KEM-768, so breaking one family, for example with a quantum computer, is not enough. This is implemented and has **not been audited independently**. Design: `docs/rfcs/user-held-keys.zh.md`.
+
+Install the tool from the fixed GitHub Release below, not from a hub: this program holds your key.
+
+```bash
+alias fleet-tool='npx -y https://github.com/TITOCHAN2023/fleetForAgent/releases/download/v0.7.0/fleet-tool-0.7.0.tgz'
+export FLEET_URL=https://fleet.ginfo.cc
+
+# Once, in a terminal. FLEET_TOKEN is the hub token from the website; it only shows which account is yours.
+FLEET_TOKEN=flt_1... fleet-tool init
+fleet-tool token nas          # prints flt_2m...; enter it as the token on that machine
+fleet-tool run <device_id> 'uname -a'
+```
+
+`fleet-tool init` shows 24 words. Write them on paper. They are the only way to bring the key back, and nobody else has them.
+
+| Command | |
+|---|---|
+| `fleet-tool init [--restore] [--replace]` | make the owner key, or bring it back from the 24 words. `--replace` gives the account another owner key and disconnects every machine of the old one |
+| `fleet-tool keys` | show the keys and machine tokens of this computer |
+| `fleet-tool token <label> [--days N]` | make a machine token. It can add machines and control none |
+| `fleet-tool join <owner key>` | ask to control machines from another computer; it shows a code |
+| `fleet-tool approve <code>` | approve that computer for 30 days, on the computer with the owner key |
+| `fleet-tool revoke <label, machine or key>` | cut off a machine token with all its machines, one machine, or a computer |
+| `fleet-tool trust <machine>` | accept the new key of a machine you set up again |
+| `fleet-tool legacy <machine...>` | keep using a machine without a key of its own through the hub |
+
+- Keys are in `~/.fleet/keys.json`, readable by you only. `FLEET_KEYS` changes the folder.
+- A machine with an owner never goes back to a hub token, and the hub cannot change its owner. To change the owner, enter another machine token on the machine itself.
+- If the tool says that a machine has a new key and you did not set it up again, stop.
+- After `init`, this computer refuses machines without a key of their own, because only the hub says that they have none. `fleet-tool legacy <machine>` allows one until you move it.
+- "Not known whether anything happened" means that no signed answer came. Look at the machine before you repeat a command.
+- To stop a machine at once, switch it off on the machine. A hub can delay a revocation; a computer that you cut off then keeps working until its approval ends, at most 30 days.
+- Not available yet on such machines: direct connections, file transfer, port forwarding, plugins that connect two machines, and Rooms. They stay closed instead of using the old trust.
+
+## With a hub token
+
+Machines set up with a hub token (`flt_1...`) trust the hub: whoever runs it can control them. Once every machine has its own key, remove `FLEET_TOKEN` from your configuration, so that nothing can be sent the old way by mistake.
 
 Optional local stdio recovery: set `FLEET_SESSION_PATH` to an absolute private file path unique to this agent. After a restart, `recover_session` observes the original operation without rerunning it. Requires a recovery-capable Agent for durable receipts; unknown outcomes require inspection. Never share a checkpoint between agents. A hard crash can leave a lock that requires manual verification and removal. See `docs/OPERATION-RECOVERY.md` in the Fleet repository for the full guarantees and limits.
 
 ```bash
 FLEET_URL=https://fleet.ginfo.cc
 FLEET_TOKEN=flt_...
-npx -y https://fleet.ginfo.cc/fleet-tool.tgz
+npx -y https://github.com/TITOCHAN2023/fleetForAgent/releases/download/v0.7.0/fleet-tool-0.7.0.tgz
 ```
 
 Local checkout (same env names):
@@ -24,7 +65,7 @@ node index.mjs transfer-cancel <transfer_id>
 node index.mjs forward-port <device_id> <remote_port> [local_port]
 ```
 
-Cursor / MCP: run `npx -y https://fleet.ginfo.cc/fleet-tool.tgz` with those two env vars, no extra args. `--dev` sets `FLEET_DEV=1` (same as the env) and still starts MCP if there are no other args.
+Cursor / MCP: run `npx -y https://github.com/TITOCHAN2023/fleetForAgent/releases/download/v0.7.0/fleet-tool-0.7.0.tgz` with those two env vars, no extra args. `--dev` sets `FLEET_DEV=1` (same as the env) and still starts MCP if there are no other args.
 
 Version 0.6.3 can negotiate a direct WebRTC DataChannel with Agent 0.6.1 for long-lived MCP run, pane, desktop, and task plugin calls. Account-local device aliases resolve to the immutable device ID before RTC tickets or file-transfer bindings are created. One-shot CLI control commands deliberately use WSS: a short process cannot own a reusable DataChannel, and a later `result` process must be able to reach the same hub job. It keeps using HTTPS for authentication/signaling and the Agent keeps its WSS control connection. The Tool verifies the hub ticket and waits for the Agent's `rtc_ready` before sending the unchanged v1 Envelope. New peers negotiate an application ACK for terminal replies; if the DataChannel accepts a result write but the Tool never ACKs it, the Agent replays that result once through WSS. Old peers do not negotiate ACKs and remain compatible. A missing `rtc_v1` capability, setup failure, or synchronous request-send failure falls back to the old hub path. Device-backed MCP results expose the actual path as `_meta.fleet_transport` (`rtc` or `ws`); it is tracked per invocation and is not inserted into command text or the v1 Envelope. Heartbeat and keepalive remain on WSS. Remote `/mcp` and `/mcp/sse` run inside the Worker, remain on the hub path, and therefore report `ws`.
 
@@ -45,7 +86,7 @@ FLEET_DEV=1
   "mcpServers": {
     "fleet": {
       "command": "npx",
-      "args": ["-y", "https://fleet.ginfo.cc/fleet-tool.tgz"],
+      "args": ["-y", "https://github.com/TITOCHAN2023/fleetForAgent/releases/download/v0.7.0/fleet-tool-0.7.0.tgz"],
       "env": {
         "FLEET_URL": "https://your.app",
         "FLEET_TOKEN": "flt_...",
@@ -63,7 +104,7 @@ FLEET_DEV=1
   "mcpServers": {
     "fleet": {
       "command": "npx",
-      "args": ["-y", "https://fleet.ginfo.cc/fleet-tool.tgz"],
+      "args": ["-y", "https://github.com/TITOCHAN2023/fleetForAgent/releases/download/v0.7.0/fleet-tool-0.7.0.tgz"],
       "env": {
         "FLEET_URL": "https://your.app",
         "FLEET_TOKEN": "flt_...",

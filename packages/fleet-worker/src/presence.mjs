@@ -174,6 +174,14 @@ export function hasComputerUse(row) {
   return normalizeCaps(row && row.caps).includes(COMPUTER_USE_CAP);
 }
 
+/** Hub requests that a login with the user's own key may make. Commands go through /v1/sealed. */
+export const CATALOG_PATHS = Object.freeze([
+  "/v1/list_computers",
+  "/v1/set_computer_alias",
+  "/v1/get_computer",
+  "/v1/select_computer",
+  "/v1/heartbeat",
+]);
 export const DESKTOP_PATHS = Object.freeze(["/v1/desktop_screenshot", "/v1/desktop_action", "/v1/desktop_batch"]);
 export const DESKTOP_TYPES = Object.freeze(["desktop_screenshot", "desktop_action", "desktop_batch"]);
 

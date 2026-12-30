@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -36,7 +37,8 @@ const (
 	// Version is the first byte of everything sealed.
 	Version = 2
 
-	machineTokenPrefix = "flt_2m."
+	// MachineTokenPrefix starts every machine token.
+	MachineTokenPrefix = "flt_2m."
 )
 
 // Labels keep a signature made for one purpose from being valid for another.
@@ -45,6 +47,7 @@ const (
 	labelRevocations = "fleet/2 revocations"
 	labelCommand     = "fleet/2 command"
 	labelResult      = "fleet/2 result"
+	labelLogin       = "fleet/2 hub login"
 )
 
 type Fingerprint [FingerprintSize]byte
@@ -163,12 +166,12 @@ func MachineToken(enrolSeed []byte, root Fingerprint) (string, error) {
 		return "", fmt.Errorf("trust: seed must be %d bytes", SeedSize)
 	}
 	enc := base64.RawURLEncoding.EncodeToString
-	return machineTokenPrefix + enc(enrolSeed) + "." + enc(root[:]) + "." + enc(tokenChecksum(enrolSeed, root[:])), nil
+	return MachineTokenPrefix + enc(enrolSeed) + "." + enc(root[:]) + "." + enc(tokenChecksum(enrolSeed, root[:])), nil
 }
 
 func ParseMachineToken(token string) (enrolSeed []byte, root Fingerprint, err error) {
 	bad := errors.New("trust: not a machine token, or it was copied incompletely")
-	rest, ok := strings.CutPrefix(strings.TrimSpace(token), machineTokenPrefix)
+	rest, ok := strings.CutPrefix(strings.TrimSpace(token), MachineTokenPrefix)
 	parts := strings.Split(rest, ".")
 	if !ok || len(parts) != 3 {
 		return nil, root, bad
@@ -189,4 +192,15 @@ func ParseMachineToken(token string) (enrolSeed []byte, root Fingerprint, err er
 func tokenChecksum(seed, root []byte) []byte {
 	sum := sha256.Sum256(labelled("fleet/2 machine token", append(bytes.Clone(seed), root...)))
 	return sum[:4]
+}
+
+// SignLogin proves possession of a key to one hub. It says nothing to any
+// device, and the origin stops another hub from passing it on.
+func SignLogin(id *Identity, root Fingerprint, origin string, at time.Time) ([]byte, error) {
+	var body writer
+	body.bytes(root[:])
+	body.bytes(id.pub.fp[:])
+	body.text(origin)
+	body.int(at.UnixMilli())
+	return id.sign(labelLogin, body)
 }

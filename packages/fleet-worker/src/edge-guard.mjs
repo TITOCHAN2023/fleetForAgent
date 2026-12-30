@@ -86,7 +86,11 @@ export function edgeRequestGuard(request, env) {
   if (/^\/v1\/auth\/(google|x|callback\/(google|x))$/.test(path)) {
     return rateLimit(request, env.OAUTH_RATE_LIMITER, "oauth");
   }
-  if (path === "/v1/challenge" && request.method === "GET") {
+  // These check signatures for anybody who asks.
+  if (
+    (path === "/v1/challenge" && request.method === "GET") ||
+    ["/v1/trust/cert", "/v1/trust/login", "/v1/trust/request"].includes(path)
+  ) {
     return rateLimit(request, env.CHALLENGE_RATE_LIMITER, "challenge");
   }
   return null;

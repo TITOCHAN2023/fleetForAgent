@@ -143,6 +143,9 @@ func NewRoot(pin Fingerprint, key []byte) (*Root, error) {
 	return &Root{Key: k}, nil
 }
 
+// RevocationSeq is the number of the newest list known, or 0.
+func (r *Root) RevocationSeq() int64 { return r.Revoked.seq() }
+
 func (r *Root) VerifyOperator(cert []byte, now time.Time) (*Certificate, error) {
 	return verifyCertificate(cert, r.Key, RoleOperator, r.Revoked, now)
 }

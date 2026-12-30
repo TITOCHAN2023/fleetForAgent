@@ -6,6 +6,7 @@ export const DESKTOP_BATCH_CAP: "desktop_batch";
 export const DESKTOP_BATCH_WAIT_MAX_MS: 90000;
 export function desktopWaitBudgetMs(type: string, body: unknown, base?: number): number;
 export function hasDesktopBatch(row: unknown): boolean;
+export const CATALOG_PATHS: readonly string[];
 export const DESKTOP_PATHS: readonly string[];
 export const DESKTOP_TYPES: readonly ["desktop_screenshot", "desktop_action", "desktop_batch"];
 export function desktopCapGap(row: unknown, type: string): ReturnType<typeof unsupportedCapBody<string>> | null;

@@ -69,7 +69,7 @@ test("guide documents real env, flags, and placeholder tokens", () => {
   assert.match(guide, /fleet install/);
   assert.match(guide, /--token flt_\.\.\./);
   assert.match(guide, /127\.0\.0\.1:17890/);
-  assert.match(guide, /npx -y https:\/\/fleet\.ginfo\.cc\/fleet-tool\.tgz/);
+  assert.match(guide, /npx -y \$\{FLEET_TOOL_TGZ\}/);
   assert.doesNotMatch(guide, /node packages\/fleet-tool\/index\.mjs/);
   assert.doesNotMatch(guide, /git clone/);
   assert.match(guide, /claude_desktop_config\.json/);
@@ -120,7 +120,7 @@ test("Settings always shows peer MCP configs and device installers, adding token
   const settings = src("src/components/hub-access.tsx") + src("src/lib/i18n/messages.ts");
   const server = src("src/lib/fleet/mcp-sse.server.ts");
   assert.match(settings, /command: "npx"/);
-  assert.match(settings, /https:\/\/fleet\.ginfo\.cc\/fleet-tool\.tgz/);
+  assert.match(settings, /FLEET_TOOL_TGZ/);
   assert.match(settings, /const stdioEnv = \{ FLEET_URL: base \}/);
   assert.match(settings, /if \(token\) stdioEnv\.FLEET_TOKEN = token/);
   assert.match(settings, /type: "http"/);

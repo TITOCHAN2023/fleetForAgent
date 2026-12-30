@@ -13,13 +13,20 @@ import { execFileSync } from "node:child_process";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TOOL_DIR = join(ROOT, "packages/fleet-tool");
-const TOKEN_SRC = join(ROOT, "packages/fleet-worker/src/tokenv1.mjs");
+const WORKER_SRC = join(ROOT, "packages/fleet-worker/src");
+/** Worker modules that the tool shares. They are packed next to it. */
+const WORKER_MODULES = ["tokenv1.mjs", "presence.mjs"];
+/** Exact versions, because the tool holds keys. */
+const DEPENDENCIES = {
+  ...JSON.parse(readFileSync(join(TOOL_DIR, "package.json"), "utf8")).dependencies,
+  ws: "8.18.3",
+};
 const WINDOWS_JOB_HOST_DIR = join(TOOL_DIR, "windows-job-host");
 const WINDOWS_JOB_HOST_GO_TOOLCHAIN = "go1.25.0";
 export const DEFAULT_OUT = join(ROOT, "packages/fleet-worker/public/fleet-tool.tgz");
 
 const WORKER_IMPORT = 'from "../fleet-worker/src/tokenv1.mjs"';
-const PACKED_IMPORT = 'from "./tokenv1.mjs"';
+const packImports = (src) => src.replaceAll('"../fleet-worker/src/', '"./');
 
 function normalizedText(path) {
   return readFileSync(path, "utf8").replaceAll("\r\n", "\n");
@@ -35,7 +42,7 @@ export function rewriteToolIndex(src) {
   if (!src.includes(WORKER_IMPORT)) {
     throw new Error(`packages/fleet-tool/index.mjs must import tokenv1 via ${WORKER_IMPORT}`);
   }
-  return src.replaceAll(WORKER_IMPORT, PACKED_IMPORT);
+  return packImports(src);
 }
 
 function buildWindowsJobHosts(stage) {
@@ -89,16 +96,23 @@ export function packFleetTool({ outFile = DEFAULT_OUT } = {}) {
       "plugin-peer-plugin.mjs",
       "plugin-peer-runtime.mjs",
       "official-plugins.generated.mjs",
+      "trust-core.mjs",
+      "trust.mjs",
+      "keystore.mjs",
+      "signed-client.mjs",
+      "keys-cli.mjs",
     ];
     for (const module of modules) {
-      const source = normalizedText(join(TOOL_DIR, module)).replaceAll('import("../fleet-room/client.mjs")', 'import("./room/client.mjs")');
+      const source = packImports(normalizedText(join(TOOL_DIR, module))).replaceAll('import("../fleet-room/client.mjs")', 'import("./room/client.mjs")');
       writeFileSync(join(stage, module), source);
     }
     mkdirSync(join(stage, "room"));
     writeFileSync(join(stage, "room/client.mjs"), normalizedText(join(ROOT, "packages/fleet-room/client.mjs")).replaceAll(WORKER_IMPORT, 'from "../tokenv1.mjs"'));
     writeFileSync(join(stage, "room/relay.mjs"), normalizedText(join(ROOT, "packages/fleet-room/relay.mjs")));
     buildWindowsJobHosts(stage);
-    writeFileSync(join(stage, "tokenv1.mjs"), normalizedText(TOKEN_SRC));
+    for (const module of WORKER_MODULES) {
+      writeFileSync(join(stage, module), normalizedText(join(WORKER_SRC, module)));
+    }
     writeFileSync(join(stage, "README.md"), normalizedText(join(TOOL_DIR, "README.md")));
     writeFileSync(
       join(stage, "package.json"),
@@ -109,7 +123,7 @@ export function packFleetTool({ outFile = DEFAULT_OUT } = {}) {
           license: "MIT",
           type: "module",
           bin: { "fleet-tool": "./index.mjs" },
-          dependencies: { werift: "0.24.4", ws: "8.18.3" },
+          dependencies: DEPENDENCIES,
           files: [
             "index.mjs",
             ...modules,
@@ -117,7 +131,7 @@ export function packFleetTool({ outFile = DEFAULT_OUT } = {}) {
             "room/relay.mjs",
             "bin/fleet-tool-windows-job-host-amd64.exe",
             "bin/fleet-tool-windows-job-host-arm64.exe",
-            "tokenv1.mjs",
+            ...WORKER_MODULES,
             "README.md",
           ],
         },

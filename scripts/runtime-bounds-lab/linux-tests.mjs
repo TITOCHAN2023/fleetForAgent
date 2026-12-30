@@ -50,7 +50,7 @@ const cmd = [
   "FLEET_OPERATION_LAB=1",
   "-w",
   "/app",
-  "golang:1.23-bookworm",
+  "golang:1.27-bookworm",
   "sh",
   "-c",
   'go test -p 1 -count=1 -timeout=8m ./... && go test -p 1 -race -count=3 -timeout=8m ./internal/pane && go test -p 1 -race -count=3 -timeout=8m -run "TestOperation|TestRunAdmission|TestDispatchAdmits" .',

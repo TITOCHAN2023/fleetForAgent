@@ -1,7 +1,7 @@
 # Bounded runtime Linux lab
 
 Prerequisites: Node 22+, Go, installed locked root npm dependencies (for `ws`), Docker,
-`node:22-bookworm-slim` and `golang:1.23-bookworm` images. Override the Node image with
+`node:22-bookworm-slim` and `golang:1.27-bookworm` images. Override the Node image with
 `FLEET_LAB_NODE_IMAGE`. Docker uses an explicit caller `DOCKER_HOST`/`DOCKER_CONTEXT`,
 or the existing default Colima socket on macOS; it never changes your context.
 

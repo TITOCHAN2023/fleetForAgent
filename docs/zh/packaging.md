@@ -1,6 +1,6 @@
 # 打 macOS 安装包
 
-`npm run release:agent` 必须在 **Mac** 上跑。产物进 `public/dl/`，再上传 GitHub Release。不要把安装包 commit 进 git。
+`npm run release:agent` 必须在 **Mac** 上跑，需要 Go 1.27 以上。产物要求 macOS 13 以上。产物进 `public/dl/`，再上传 GitHub Release。不要把安装包 commit 进 git。
 
 ## 禁止事项（已经踩过）
 

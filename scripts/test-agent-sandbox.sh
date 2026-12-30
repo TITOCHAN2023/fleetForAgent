@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-go_image="${FLEET_TEST_GO_IMAGE:-golang:1.23-bookworm}"
+go_image="${FLEET_TEST_GO_IMAGE:-golang:1.27-bookworm}"
 
 docker run --rm --init \
   --read-only \

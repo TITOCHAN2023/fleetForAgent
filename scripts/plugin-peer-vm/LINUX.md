@@ -120,7 +120,7 @@ controller evidence are in the private host lab directory. Failed runs remain
 failed and must not be counted as successful soak time.
 
 For full Go regression, stage Linux `agent.test`, `pane.test`, `backend.test`,
-and `policy.test` under `/opt/fleet-lab/`, plus Go 1.25 and vendored test fixture
+and `policy.test` under `/opt/fleet-lab/`, plus Go 1.27 and vendored test fixture
 dependencies. Run `linux-go-tests.mjs`. `linux-node-tests.mjs` covers Tool/Room
 Node suites and authentication. Worker TypeScript suites can be bundled with
 esbuild (`--platform=node --format=esm --packages=external`) and run beside the

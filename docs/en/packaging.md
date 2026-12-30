@@ -1,6 +1,6 @@
 # Building the macOS installer
 
-`npm run release:agent` must run on a **Mac**. Artifacts go to `public/dl/`, then upload to a GitHub Release. Do not commit installers to git.
+`npm run release:agent` must run on a **Mac** with Go 1.27 or later. The result needs macOS 13 or later. Artifacts go to `public/dl/`, then upload to a GitHub Release. Do not commit installers to git.
 
 ## Do not (already burned)
 

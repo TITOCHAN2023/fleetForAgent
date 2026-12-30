@@ -10,7 +10,9 @@ Lightweight two-layer setup for connecting a non-root Android phone (e.g. Pixel 
 The APK can carry the Go agent itself: `build-agent-lib.sh` cross-compiles it
 into `app/src/main/jniLibs/<abi>/libfleet.so` (Gradle runs it before every
 build; `build-apk.sh` too). In the app, fill in **Built-in Fleet agent** (hub
-URL, hub token, device name, permit) and tap **Save & Start Agent**. That is
+URL, hub token, device name, permit) and tap **Save & Start Agent**. **Paste
+Token** takes the token from the clipboard, for phones that refuse to paste into
+hidden fields. That is
 the whole setup: no Termux, no bridge-token copy step.
 
 - The agent runs as a child process of the bridge's foreground service,

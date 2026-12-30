@@ -13,6 +13,9 @@ import android.os.Bundle
 import android.provider.Settings
 import android.app.AlertDialog
 import android.text.InputType
+import android.text.method.PasswordTransformationMethod
+import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -184,11 +187,22 @@ class MainActivity : Activity() {
             isSingleLine = true
         }
         root.addView(hubEdit)
+        // Hidden like a password, but not declared as one: for password fields some
+        // phones force their own keyboard and refuse to paste.
         tokenEdit = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            transformationMethod = PasswordTransformationMethod.getInstance()
         }
         root.addView(tokenEdit)
+        root.addView(
+            Button(this).apply {
+                text = "Paste Token · 貼上 token"
+                setOnClickListener { pasteToken() }
+            },
+        )
         nameEdit = EditText(this).apply {
             hint = "Device name (default: ${Build.MODEL})"
             setText(AgentConfig.name(this@MainActivity))
@@ -276,8 +290,25 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    /** Fills in the token from the clipboard, also out of a copied install command. */
+    private fun pasteToken() {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)
+        val token = TOKEN.find(clip ?: "")?.value
+        if (token == null) {
+            Toast.makeText(this, "No Fleet token in the clipboard · 剪貼簿裡沒有 token", Toast.LENGTH_LONG).show()
+            return
+        }
+        tokenEdit.setText(token)
+        Toast.makeText(this, "Pasted, ends in …${token.takeLast(4)} · 已貼上", Toast.LENGTH_SHORT).show()
+    }
+
     private fun copyText(label: String, text: String) {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    }
+
+    private companion object {
+        val TOKEN = Regex("""flt_[A-Za-z0-9._-]+""")
     }
 }

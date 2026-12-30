@@ -39,9 +39,18 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../
 Requires JDK 17 + Android SDK (`compileSdk 35`, `minSdk 30`):
 ```bash
 cd packages/fleet-android-bridge
-./gradlew assembleDebug
+gradle assembleDebug   # Gradle 8.9
 # APK: app/build/outputs/apk/debug/app-debug.apk
 ```
+
+The phone sleeps while idle and is woken by a push message. That needs Firebase:
+put the project's `google-services.json` in `app/` (it is git-ignored) before a
+Gradle build. Without it, and in every `build-apk.sh` build, the agent stays
+connected instead of sleeping, which uses more battery. The hub must hold a
+service account of the same Firebase project (`FCM_SERVICE_ACCOUNT_JSON`).
+
+Release APKs come from `scripts/package-android.sh`, which refuses to build one
+without push.
 
 ## Security Defaults
 - Loopback-only (`127.0.0.1:17980`) + 32-byte random Bearer token.

@@ -21,7 +21,7 @@ test("GitHub Actions are pinned to immutable commits with an exact version comme
     for (const [, action, version] of uses) {
       assert.match(
         action,
-        /^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/,
+        /^[\w.-]+(?:\/[\w.-]+)+@[0-9a-f]{40}$/,
         `${relative}: floating action ${action}`,
       );
       assert.match(
@@ -50,6 +50,7 @@ test("an APK is published only when the release key signed it", () => {
   const source = readFileSync(join(root, ".github/workflows/release-agent.yml"), "utf8");
   const job = source.slice(source.indexOf("  build-android:"), source.indexOf("  publish:"));
   assert.match(job, /secrets\.ANDROID_KEYSTORE_BASE64/);
+  assert.match(job, /secrets\.ANDROID_GOOGLE_SERVICES_JSON/);
   assert.match(job, /package-android\.sh "\$\{GITHUB_REF_NAME#v\}" public\/dl/);
   const steps = job.split("\n      - ").slice(1);
   for (const step of steps.filter((text) => !text.includes("id: key"))) {

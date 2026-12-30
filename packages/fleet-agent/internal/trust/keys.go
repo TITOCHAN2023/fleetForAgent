@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -45,6 +46,7 @@ const (
 	labelRevocations = "fleet/2 revocations"
 	labelCommand     = "fleet/2 command"
 	labelResult      = "fleet/2 result"
+	labelLogin       = "fleet/2 hub login"
 )
 
 type Fingerprint [FingerprintSize]byte
@@ -189,4 +191,15 @@ func ParseMachineToken(token string) (enrolSeed []byte, root Fingerprint, err er
 func tokenChecksum(seed, root []byte) []byte {
 	sum := sha256.Sum256(labelled("fleet/2 machine token", append(bytes.Clone(seed), root...)))
 	return sum[:4]
+}
+
+// SignLogin proves possession of a key to one hub. It says nothing to any
+// device, and the origin stops another hub from passing it on.
+func SignLogin(id *Identity, root Fingerprint, origin string, at time.Time) ([]byte, error) {
+	var body writer
+	body.bytes(root[:])
+	body.bytes(id.pub.fp[:])
+	body.text(origin)
+	body.int(at.UnixMilli())
+	return id.sign(labelLogin, body)
 }

@@ -7,10 +7,13 @@
     "fleet-tool": "./index.mjs"
   },
   "dependencies": {
+    "@noble/curves": "2.5.2",
+    "@noble/hashes": "2.5.1",
     "@noble/post-quantum": "0.8.1",
+    "@scure/bip39": "2.4.0",
     "werift": "0.24.4"
   },
   "scripts": {
-    "test": "node --test operator.test.mjs trust.test.mjs recovery.test.mjs mcp-protocol.test.mjs rtc.test.mjs plugin-peer-plugin.test.mjs plugin-peer-runtime.test.mjs file-transfer-rtc.test.mjs port-forward.test.mjs"
+    "test": "node --test operator.test.mjs trust.test.mjs signed-client.test.mjs recovery.test.mjs mcp-protocol.test.mjs rtc.test.mjs plugin-peer-plugin.test.mjs plugin-peer-runtime.test.mjs file-transfer-rtc.test.mjs port-forward.test.mjs"
   }
 }

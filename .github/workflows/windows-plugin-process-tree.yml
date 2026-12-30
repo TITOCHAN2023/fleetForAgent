@@ -43,6 +43,9 @@ jobs:
         working-directory: packages/fleet-tool/windows-job-host
         run: go vet ./...
 
+      - name: Install the Tool's locked dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
       - name: Rebuild and verify the published Tool archive
         env:
           npm_config_cache: ${{ runner.temp }}\npm-cache

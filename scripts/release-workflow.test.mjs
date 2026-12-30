@@ -46,6 +46,19 @@ test("release publication is rerunnable and verifies every uploaded asset", () =
   assert.match(source, /grep -Fxc "\$name" "\$published"/);
 });
 
+test("an APK is published only when the release key signed it", () => {
+  const source = readFileSync(join(root, ".github/workflows/release-agent.yml"), "utf8");
+  const job = source.slice(source.indexOf("  build-android:"), source.indexOf("  publish:"));
+  assert.match(job, /secrets\.ANDROID_KEYSTORE_BASE64/);
+  assert.match(job, /package-android\.sh "\$\{GITHUB_REF_NAME#v\}" public\/dl/);
+  const steps = job.split("\n      - ").slice(1);
+  for (const step of steps.filter((text) => !text.includes("id: key"))) {
+    assert.match(step, /if: steps\.key\.outputs\.present == 'true'/);
+  }
+  assert.match(source, /ANDROID_BUILT: \$\{\{ needs\.build-android\.outputs\.built \}\}/);
+  assert.match(source, /assets\+=\(public\/dl\/FleetBridge-android\.apk public\/dl\/FleetBridge-android\.apk\.sha256\)/);
+});
+
 test("macOS release validation serializes process and PTY packages", () => {
   const source = readFileSync(join(root, ".github/workflows/release-agent.yml"), "utf8");
   assert.match(

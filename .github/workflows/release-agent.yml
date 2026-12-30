@@ -206,9 +206,75 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: bash scripts/test-agent-release.sh public/dl "${VERSION#v}"
 
+  build-android:
+    name: Build the signed Android APK
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      built: ${{ steps.key.outputs.present }}
+    steps:
+      # Android only updates an app when the signing key stays the same, so a
+      # throwaway key must never reach a release. Without the key the Agent
+      # release goes out as before, just without an APK.
+      - name: Look for the signing key
+        id: key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 or ANDROID_KEYSTORE_PASS is not set: this release has no Android APK"
+          fi
+
+      - name: Check out the exact tag
+        if: steps.key.outputs.present == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        if: steps.key.outputs.present == 'true'
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: packages/fleet-agent/go.sum
+
+      - name: Install Android platform and build tools
+        if: steps.key.outputs.present == 'true'
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+
+      - name: Build and sign the APK
+        if: steps.key.outputs.present == 'true'
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+        run: |
+          export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/fleet-android.p12"
+          trap 'rm -f "$ANDROID_KEYSTORE_PATH"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+          bash scripts/package-android.sh "${GITHUB_REF_NAME#v}" public/dl
+
+      - name: Upload the APK for publication
+        if: steps.key.outputs.present == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fleet-android-${{ github.ref_name }}
+          if-no-files-found: error
+          retention-days: 1
+          path: |
+            public/dl/FleetBridge-android.apk
+            public/dl/FleetBridge-android.apk.sha256
+
   publish:
     name: Attest and publish GitHub Release
-    needs: verify-linux-assets
+    needs:
+      - verify-linux-assets
+      - build-android
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -228,9 +294,19 @@ jobs:
           name: fleet-release-${{ github.ref_name }}
           path: .
 
+      - name: Download the Android APK
+        if: needs.build-android.outputs.built == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: fleet-android-${{ github.ref_name }}
+          path: public/dl
+
       - name: Verify checksums before publication
         run: |
           (cd public/dl && sha256sum --check checksums.txt)
+          if [ -f public/dl/FleetBridge-android.apk ]; then
+            (cd public/dl && sha256sum --check FleetBridge-android.apk.sha256)
+          fi
           (cd packages/fleet-agent/dist/release && sha256sum --check fleet-tool-*.tgz.sha256)
 
       - name: Generate GitHub build provenance
@@ -239,6 +315,7 @@ jobs:
           subject-path: |
             public/dl/FleetAgent-*
             public/dl/fleet-agent-*
+            public/dl/FleetBridge-android.apk*
             packages/fleet-agent/dist/release/fleet-tool-*.tgz
             public/dl/checksums*.txt
             packages/fleet-agent/dist/release/fleet-tool-*.tgz.sha256
@@ -246,6 +323,7 @@ jobs:
       - name: Create release from the verified tag
         env:
           GH_TOKEN: ${{ github.token }}
+          ANDROID_BUILT: ${{ needs.build-android.outputs.built }}
         run: |
           shopt -s nullglob
           version="${GITHUB_REF_NAME#v}"
@@ -268,6 +346,9 @@ jobs:
             "${tool_archives[0]}"
             "${tool_checksums[0]}"
           )
+          if [ "$ANDROID_BUILT" = "true" ]; then
+            assets+=(public/dl/FleetBridge-android.apk public/dl/FleetBridge-android.apk.sha256)
+          fi
 
           for asset in "${assets[@]}"; do
             test -f "$asset"

@@ -122,6 +122,7 @@ object AgentProcess {
         val bin = binary(ctx) ?: throw IllegalStateException("no $LIB in this build")
         val home = home(ctx)
         writeBridgeToken(ctx, home)
+        val resolv = SystemDnsSync.refresh(ctx)
         val pb = ProcessBuilder(bin.absolutePath)
             .directory(home)
             .redirectErrorStream(true)
@@ -140,6 +141,7 @@ object AgentProcess {
         env["FLEET_PERMIT"] = AgentConfig.permit(ctx)
         AgentConfig.name(ctx).takeIf { it.isNotEmpty() }?.let { env["FLEET_NAME"] = it }
         env["FLEET_ANDROID_BRIDGE"] = "http://127.0.0.1:${BridgeConfig.DEFAULT_PORT}"
+        env["FLEET_RESOLV_CONF"] = resolv.absolutePath
         env["FLEET_SETTINGS_ADDR"] = "127.0.0.1:$SETTINGS_PORT"
         env["FLEET_SETTINGS_TOKEN"] = AgentConfig.settingsToken(ctx)
         val p = pb.start()

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -115,27 +116,65 @@ func initAndroidCerts() {
 	}
 }
 
+var defaultAndroidFallbackDNS = []string{"1.1.1.1:53", "8.8.8.8:53"}
+
+type androidDNSSnapshot struct {
+	sig       string
+	servers   []string
+	preferred *atomic.Uint32
+}
+
+type androidDNSState struct {
+	mu       sync.Mutex
+	discover func() []string
+	snap     *androidDNSSnapshot
+}
+
+func newAndroidDNSState(discover func() []string) *androidDNSState {
+	return &androidDNSState{discover: discover}
+}
+
+func (s *androidDNSState) current() *androidDNSSnapshot {
+	servers := s.discover()
+	if len(servers) == 0 {
+		servers = defaultAndroidFallbackDNS
+	}
+	sig := strings.Join(servers, ",")
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.snap != nil && s.snap.sig == sig {
+		return s.snap
+	}
+	// Reset preferred index to 0 whenever the active DNS server list changes
+	// (e.g. switching between Wi-Fi, cellular, or VPN) so the new network's
+	// system DNS is tried first.
+	s.snap = &androidDNSSnapshot{
+		sig:       sig,
+		servers:   servers,
+		preferred: &atomic.Uint32{},
+	}
+	return s.snap
+}
+
 func initAndroidDNS() {
 	if _, err := os.Stat("/etc/resolv.conf"); err == nil {
 		return
 	}
-	servers := discoverAndroidDNSServers()
-	if len(servers) == 0 {
-		servers = []string{"1.1.1.1:53", "8.8.8.8:53"}
-	}
-	var preferred atomic.Uint32
-	total := uint32(len(servers))
+	state := newAndroidDNSState(discoverAndroidDNSServers)
 	dialer := &net.Dialer{Timeout: 4 * time.Second}
 	net.DefaultResolver = &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			start := preferred.Load() % total
+			snap := state.current()
+			total := uint32(len(snap.servers))
+			start := snap.preferred.Load() % total
 			var lastErr error
 			for i := uint32(0); i < total; i++ {
 				idx := (start + i) % total
-				conn, err := dialer.DialContext(ctx, network, servers[idx])
+				conn, err := dialer.DialContext(ctx, network, snap.servers[idx])
 				if err == nil {
-					return wrapAndroidDNSConn(conn, &preferred, idx, total), nil
+					return wrapAndroidDNSConn(conn, snap.preferred, idx, total), nil
 				}
 				lastErr = err
 			}
@@ -210,6 +249,25 @@ func (c *androidDNSPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	return c.pc.WriteTo(p, addr)
 }
 
+func readResolvConfNameservers(path string, add func(string)) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) >= 2 && fields[0] == "nameserver" {
+			add(fields[1])
+		}
+	}
+}
+
 func discoverAndroidDNSServers() []string {
 	var out []string
 	seen := map[string]bool{}
@@ -227,25 +285,36 @@ func discoverAndroidDNSServers() []string {
 		}
 	}
 
-	if prefix := strings.TrimSpace(os.Getenv("PREFIX")); prefix != "" {
-		if f, err := os.Open(filepath.Join(prefix, "etc", "resolv.conf")); err == nil {
-			sc := bufio.NewScanner(f)
-			for sc.Scan() {
-				fields := strings.Fields(sc.Text())
-				if len(fields) >= 2 && fields[0] == "nameserver" {
-					add(fields[1])
-				}
-			}
-			_ = f.Close()
+	if raw := strings.TrimSpace(os.Getenv("FLEET_DNS")); raw != "" {
+		for _, tok := range strings.FieldsFunc(raw, func(r rune) bool {
+			return r == ',' || r == ' ' || r == '\t' || r == '\n'
+		}) {
+			add(tok)
 		}
 	}
 
-	for _, prop := range []string{"net.dns1", "net.dns2"} {
-		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		b, err := exec.CommandContext(ctx, "/system/bin/getprop", prop).Output()
-		cancel()
-		if err == nil {
-			add(string(b))
+	// Prefer the active device DNS synced by FleetBridge (Android 11+ removed
+	// getprop net.dns*).
+	if resolv := strings.TrimSpace(os.Getenv("FLEET_RESOLV_CONF")); resolv != "" {
+		readResolvConfNameservers(resolv, add)
+	}
+	if home := strings.TrimSpace(os.Getenv("FLEET_HOME")); home != "" {
+		readResolvConfNameservers(filepath.Join(home, "resolv.conf"), add)
+	}
+
+	if prefix := strings.TrimSpace(os.Getenv("PREFIX")); prefix != "" {
+		readResolvConfNameservers(filepath.Join(prefix, "etc", "resolv.conf"), add)
+	}
+
+	// Only shell out to getprop when no resolv.conf or env DNS was found.
+	if len(out) == 0 {
+		for _, prop := range []string{"net.dns1", "net.dns2"} {
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			b, err := exec.CommandContext(ctx, "/system/bin/getprop", prop).Output()
+			cancel()
+			if err == nil {
+				add(string(b))
+			}
 		}
 	}
 

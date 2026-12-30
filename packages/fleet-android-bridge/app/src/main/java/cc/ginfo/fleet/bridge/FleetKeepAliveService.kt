@@ -27,6 +27,7 @@ class FleetKeepAliveService : Service() {
             runningFlag = false
         }
         startForegroundCompat(buildNotification())
+        SystemDnsSync.start(this)
         syncAgent()
     }
 
@@ -57,6 +58,7 @@ class FleetKeepAliveService : Service() {
     }
 
     override fun onDestroy() {
+        SystemDnsSync.stop(this)
         // stop() waits for the agent to exit: keep that off the main thread.
         Thread({ AgentProcess.stop() }, "fleet-agent-stop").start()
         server?.stop()

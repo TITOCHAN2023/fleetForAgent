@@ -4811,7 +4811,8 @@ async function resolveTicket(
   );
   const data = (await response.json()) as Actor & { error?: string };
   if (!response.ok || !data.id) {
-    return { error: data.error || "login expired", status: response.status, code: "LOGIN_EXPIRED" };
+    if (response.status === 403) return { error: data.error || "refused", status: 403 };
+    return { error: data.error || "login expired", status: 401, code: "LOGIN_EXPIRED" };
   }
   if ((data.role === "device") !== allowDevice) {
     return { error: DEVICE_TOKEN_DENIED, status: 403, code: DEVICE_TOKEN_CODE };

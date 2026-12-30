@@ -37,6 +37,8 @@ const CATALOG_PATHS = new Set([
   "/v1/heartbeat",
 ]);
 
+const NAMING_PATHS = new Set(["/v1/get_computer", "/v1/select_computer"]);
+
 export class HubError extends Error {
   constructor(status, json) {
     super(json?.error || json?.code || `hub error ${status}`);
@@ -48,6 +50,11 @@ export class HubError extends Error {
 const refuse = (json, status = 409) => {
   throw new HubError(status, json);
 };
+/** The hub may have dropped the command or the answer. Only the machine can say. */
+const noAnswer = () =>
+  refuse({ error: "the machine did not answer, so it is not known whether anything happened", code: "NO_ANSWER" }, 504);
+/** This machine takes orders from the hub, and the user has not agreed to that. */
+const NO_OWN_KEY = "NO_OWN_KEY";
 
 export async function postHub({ url, path, body, authorization, fetch: send = fetch, signal }) {
   const response = await send(`${url}${path}`, {
@@ -113,7 +120,19 @@ export function createSignedClient({ store, url, fetch: send, now = Date.now }) 
     }
   }
 
-  /** Returns the verified machine, or null for one that still uses the old protocol. */
+  /** Throws unless the user said that the hub may command this machine. */
+  function requireHub(reference) {
+    if (known.usesHub(reference)) return;
+    if (known.has(reference)) {
+      refuse({ error: `${reference} has a key of its own, and this feature does not work with such machines yet`, code: "SIGNED_ONLY" });
+    }
+    refuse({
+      error: `the hub says that ${reference} has no key of its own, so whoever runs the hub could read and change what you send. Nothing was sent. The owner can give the machine a token from \`fleet-tool token\`, or accept the old way for it with: fleet-tool legacy ${reference}`,
+      code: NO_OWN_KEY,
+    });
+  }
+
+  /** Returns the verified machine, or null for one that the user lets the hub command. */
   async function device(reference, { signal, accept = false } = {}) {
     const name = String(reference ?? "");
     if (!name) throw new Error("device_id required");
@@ -126,6 +145,9 @@ export function createSignedClient({ store, url, fetch: send, now = Date.now }) 
           `the hub says that ${name} no longer has a key of its own, which should never happen. Nothing was sent.`,
         );
       }
+      if (accept) known.forgetName(name);
+      known.checkName(name, String(row.id));
+      requireHub(name);
       return null;
     }
     if (row.revocations) store.learnRevocations(fromBase64(row.revocations));
@@ -133,8 +155,10 @@ export function createSignedClient({ store, url, fetch: send, now = Date.now }) 
       .root()
       .verifyDevice(fromBase64(row.enrol_cert), fromBase64(row.device_cert), now());
     if (cert.deviceId !== row.id) throw new Error("the hub sent the certificate of another machine");
-    if (accept) known.forget(name);
-    if (accept) known.forget(cert.deviceId);
+    if (accept) {
+      known.forgetName(name);
+      known.forgetKey(cert.deviceId);
+    }
     known.check(name, cert.deviceId, cert.key.fingerprint);
     devices.set(name, { device: cert, until: now() + DEVICE_CACHE_MS });
     return cert;
@@ -203,16 +227,28 @@ export function createSignedClient({ store, url, fetch: send, now = Date.now }) 
     }
   }
 
+  /** Returns whether the machine confirmed the list. If it has a newer one, that is learned. */
   async function sendRevocations(target, { signal } = {}) {
     const list = store.revocations();
     if (!list) return true;
     for await (const env of exchange(target, "revocations", list, { waitMs: ANSWER_MS, signal })) {
-      return env.type === "revocations" && env.body?.ok === true;
+      if (env.type !== "revocations") return false;
+      if (env.body?.list) store.learnRevocations(fromBase64(env.body.list));
+      return env.body?.ok === true;
     }
     return false;
   }
 
-  /** Returns the first envelope that `enough` accepts, else the last one, if any. */
+  async function allowHub(reference, { signal } = {}) {
+    const row = await hub("/v1/trust/device", { device_id: reference }, { signal });
+    if (row.signed || known.has(reference) || known.has(String(row.id))) {
+      throw new Error(`${reference} has a key of its own; it needs no exception`);
+    }
+    known.checkName(reference, String(row.id));
+    known.allowHub(String(row.id));
+  }
+
+  /** Returns the first envelope that `enough` accepts, else the last one, if any came. */
   async function ask(target, type, corr, body, { waitMs, signal, enough = () => true }) {
     const payload = Buffer.from(JSON.stringify({ corr, body }));
     for (let again = true; ; again = false) {
@@ -243,7 +279,13 @@ export function createSignedClient({ store, url, fetch: send, now = Date.now }) 
         enough: (item) => item.type === "accepted" || item.type === "result",
       });
       if (env?.type === "result") return { status: "done", corr, ...env.body };
-      if (wait > 0) return result(target, corr, fp, wait, signal);
+      try {
+        // Waiting for local approval also looks like silence, so ask.
+        if (wait > 0 || !env) return await result(target, corr, fp, wait, signal);
+      } catch (error) {
+        if (env || error.json?.code !== "NO_ANSWER") throw error;
+        return { corr, status: "unknown", error: `${error.message}. Look at the machine before you run it again.` };
+      }
       return { corr, status: "running", ...(env?.body?.pane_id ? { pane_id: env.body.pane_id } : {}) };
     }
     if (path === "/v1/get_result") {
@@ -253,25 +295,25 @@ export function createSignedClient({ store, url, fetch: send, now = Date.now }) 
     if (path === "/v1/read_screen") {
       const inner = { corr: body.corr, fingerprint: fp };
       const env = await ask(target, "read_screen", String(body.corr || randomUUID()), inner, { waitMs: ANSWER_MS, signal });
-      return env ? { status: "ok", screen: env.body } : { status: "empty", screen: null };
+      return env ? { status: "ok", screen: env.body } : noAnswer();
     }
     if (path === "/v1/type") {
       if (body.keys == null && body.key == null) refuse({ error: "keys or key required" }, 400);
       const inner = { keys: body.keys, key: body.key, corr: body.corr, fingerprint: fp };
       const env = await ask(target, "type", randomUUID(), inner, { waitMs: ANSWER_MS, signal });
-      if (!env) return { ok: true, status: "sent" };
+      if (!env) noAnswer();
       const { ok = true, error, stderr } = env.body ?? {};
       return ok ? { ok, status: "typed" } : { ok, status: "refused", error: error || stderr || "refused" };
     }
     if (path === "/v1/list_panes") {
       const env = await ask(target, "list_panes", randomUUID(), { fingerprint: fp }, { waitMs: ANSWER_MS, signal });
-      return { panes: env?.body?.panes ?? [] };
+      return { panes: (env ?? noAnswer()).body?.panes ?? [] };
     }
     if (path === "/v1/plugin") return plugin(target, body, fp, signal);
     if (path === "/v1/plugin_result") {
       if (!body.corr) refuse({ error: "corr required" }, 400);
       const env = await ask(target, "plugin_result", String(body.corr), { wait_ms: wait }, { waitMs: ANSWER_MS + wait, signal });
-      return { corr: body.corr, status: "pending", ...env?.body };
+      return { corr: body.corr, status: "pending", ...(env ?? noAnswer()).body };
     }
     const plan = desktopPlan(path, body);
     const env = await ask(target, plan.type, randomUUID(), { ...plan.body, fingerprint: fp }, {
@@ -284,7 +326,7 @@ export function createSignedClient({ store, url, fetch: send, now = Date.now }) 
   async function result(target, corr, fingerprint, wait, signal) {
     const inner = { corr, fingerprint, wait_ms: wait };
     const env = await ask(target, "get_result", corr, inner, { waitMs: ANSWER_MS + wait, signal });
-    return env ? { status: "done", corr, ...env.body } : { status: "pending", corr };
+    return { status: "done", corr, ...(env ?? noAnswer()).body };
   }
 
   async function plugin(target, body, fingerprint, signal) {
@@ -314,14 +356,22 @@ export function createSignedClient({ store, url, fetch: send, now = Date.now }) 
     hub,
     device,
     known,
+    requireHub,
+    allowHub,
     sendRevocations,
     /**
      * Handles a request if this client is responsible for it. `false` means
      * that the machine has no key of its own and the old way applies.
      */
     async tryRpc(path, body = {}, { signal, fingerprint } = {}) {
-      if (CATALOG_PATHS.has(path)) return { handled: true, value: await hub(path, body, { signal }) };
-      if (!COMMAND_PATHS.has(path)) return { handled: false };
+      if (!CATALOG_PATHS.has(path) && !COMMAND_PATHS.has(path)) return { handled: false };
+      store.reload();
+      if (CATALOG_PATHS.has(path)) {
+        const value = await hub(path, body, { signal });
+        // Callers go on with this ID, so the name must still mean the same machine.
+        if (NAMING_PATHS.has(path) && value?.id) known.checkName(String(body.device_id), String(value.id));
+        return { handled: true, value };
+      }
       const target = await device(body.device_id, { signal });
       if (!target) return { handled: false };
       return { handled: true, value: await command(target, path, body, { signal, fingerprint }) };

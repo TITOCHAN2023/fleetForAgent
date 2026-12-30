@@ -112,6 +112,12 @@ async function rawHubRpc(path, body, { timed = false, signal, fingerprint = oper
     throw new Error("this machine, or this feature, still uses the old hub token, and FLEET_TOKEN is not set. To move a machine to your own key, give it a token from `fleet-tool token`.");
   }
   const payload = body ?? {};
+  // Every request of the old protocol comes through here, also those of direct
+  // connections, file transfers and port forwarding.
+  for (const end of [payload, payload.source, payload.target]) {
+    const device = end?.device_id ?? (end?.kind === "device" ? end.id : undefined);
+    if (device) signed?.requireHub(String(device));
+  }
   signal?.throwIfAborted?.();
   const headers = await hubHeaders({ signal, fingerprint });
   if (timed && isFleetDev(process.env)) {

@@ -4793,7 +4793,7 @@ function fleetChallenge(fleet: DurableObjectStub, kid: string, aud: string) {
 }
 
 /** A login made with a user-held key. A machine's opens its connection, an operator's the rest. */
-async function resolveTicket(
+async function resolveKeyLogin(
   ticket: string,
   fleet: DurableObjectStub,
   allowDevice: boolean,
@@ -4830,7 +4830,7 @@ async function resolveActor(
   { allowDevice = false, allowSigned = allowDevice } = {},
 ): Promise<Resolved> {
   const auth = parseAuthorization(request.headers.get("authorization"));
-  if (auth.kind === "ticket") return resolveTicket(auth.token, fleet, allowDevice, allowSigned);
+  if (auth.kind === "ticket") return resolveKeyLogin(auth.token, fleet, allowDevice, allowSigned);
   if (auth.kind === "oaep") {
     const wrapRes = await fleet.fetch(
       new Request("https://fleet/resolve-wrap", {

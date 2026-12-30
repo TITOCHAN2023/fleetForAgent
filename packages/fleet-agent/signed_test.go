@@ -518,3 +518,46 @@ func TestEmptyWakesBackOff(t *testing.T) {
 		t.Fatal("a signed command must end the pause")
 	}
 }
+
+func TestSignedDeviceShutsOldChannels(t *testing.T) {
+	h := newEvilHub(t)
+	home := t.TempDir()
+	a := h.agent(home)
+	session := &rtcAgentSession{}
+	a.mu.Lock()
+	a.rtcSessions = map[string]*rtcAgentSession{"old": session}
+	must(t, a.acceptTokenLocked(h.token))
+	a.mu.Unlock()
+	must(t, a.connect(h.server.URL))
+	a.mu.Lock()
+	left := len(a.rtcSessions)
+	a.lastActivity = time.Time{}
+	a.mu.Unlock()
+	if left != 0 {
+		t.Fatal("a direct connection from before the owner key is still open")
+	}
+	// A push while online proves nothing about the owner.
+	a.wakeFromSleep()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.lastActivity.IsZero() {
+		t.Fatal("the hub can keep the phone awake")
+	}
+}
+
+func TestOldEnvironmentTokenCannotReplaceAnUnusedMachineToken(t *testing.T) {
+	h := newEvilHub(t)
+	home := t.TempDir()
+	a := h.agent(home)
+	a.mu.Lock()
+	must(t, a.acceptTokenLocked(h.token))
+	a.save()
+	a.mu.Unlock()
+	// The hub never let it pair; the service file still has the old token.
+	t.Setenv("FLEET_TOKEN", "flt_1.old")
+	b := h.agent(home)
+	b.applyEnv(true)
+	if !b.signedOnly() || b.hubToken != h.token {
+		t.Fatal("the device went back to the hub token")
+	}
+}

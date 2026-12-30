@@ -29,10 +29,13 @@ fleet-tool run <device_id> 'uname -a'
 | `fleet-tool approve <code>` | approve that computer for 30 days, on the computer with the owner key |
 | `fleet-tool revoke <label, machine or key>` | cut off a machine token with all its machines, one machine, or a computer |
 | `fleet-tool trust <machine>` | accept the new key of a machine you set up again |
+| `fleet-tool legacy <machine...>` | keep using a machine without a key of its own through the hub |
 
 - Keys are in `~/.fleet/keys.json`, readable by you only. `FLEET_KEYS` changes the folder.
 - A machine with an owner never goes back to a hub token, and the hub cannot change its owner. To change the owner, enter another machine token on the machine itself.
 - If the tool says that a machine has a new key and you did not set it up again, stop.
+- After `init`, this computer refuses machines without a key of their own, because only the hub says that they have none. `fleet-tool legacy <machine>` allows one until you move it.
+- "Not known whether anything happened" means that no signed answer came. Look at the machine before you repeat a command.
 - To stop a machine at once, switch it off on the machine. A hub can delay a revocation; a computer that you cut off then keeps working until its approval ends, at most 30 days.
 - Not available yet on such machines: direct connections, file transfer, port forwarding, plugins that connect two machines, and Rooms. They stay closed instead of using the old trust.
 

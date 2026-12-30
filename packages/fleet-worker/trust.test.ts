@@ -14,6 +14,7 @@ import {
   fromBase64url,
   issueDevice,
   issueEnrol,
+  issueRevocations,
   newSeed,
   openCommand,
   parseMachineToken,
@@ -165,6 +166,89 @@ test("the tool notices a hub that swaps a machine or denies its key", async () =
   await make((_path, json) => json).device("server-1");
 });
 
+test("the old way stays shut until the user opens it for one machine", async () => {
+  const lab = await makeLab();
+  const { store } = await lab.init();
+  const rows: Json = { old: { id: "old-1", signed: false }, NAS: { id: "server-1", signed: false } };
+  const client = createSignedClient({
+    store,
+    url: ORIGIN,
+    fetch: async (input: string, init?: RequestInit) => {
+      const { device_id: name } = JSON.parse(String(init?.body ?? "{}")) as Json;
+      const path = new URL(input).pathname;
+      if (path === "/v1/trust/device" && rows[name]) return Response.json(rows[name]);
+      if (path === "/v1/get_computer") return Response.json({ id: "somebody-else" });
+      return lab.fetch(input, init);
+    },
+  });
+  const token = (await lab.tool(store, "token", ["server"]))[0]!;
+  await lab.machine("server-1", token);
+  await client.device("server-1");
+
+  await assert.rejects(client.tryRpc("/v1/run", { device_id: "old", command: "x" }), /legacy old/);
+  assert.throws(() => client.requireHub("old"), /Nothing was sent/);
+  await client.allowHub("old");
+  assert.deepEqual(await client.tryRpc("/v1/run", { device_id: "old", command: "x" }), { handled: false });
+  client.requireHub("old-1");
+  // A new spelling of a known machine, and a name that suddenly means another one.
+  await assert.rejects(client.tryRpc("/v1/run", { device_id: "NAS", command: "x" }), /should never happen/);
+  await assert.rejects(client.allowHub("NAS"), /key of its own/);
+  assert.throws(() => client.requireHub("server-1"), /does not work with such machines yet/);
+  await assert.rejects(client.tryRpc("/v1/get_computer", { device_id: "old" }), /used to be machine old-1/);
+});
+
+test("processes that share a key file do not undo each other", async () => {
+  const lab = await makeLab();
+  const { store } = await lab.init();
+  const root = store.rootIdentity();
+  const keys = [1, 2].map(() => new Identity(newSeed()).fingerprint);
+  const lists = [issueRevocations(root, 1, [keys[0]]), issueRevocations(root, 2, keys)];
+  const server = new KeyStore(store.directory);
+  store.update(() => ({ issued: { a: { label: "a" } } }));
+  store.learnRevocations(lists[1]);
+  server.learnRevocations(lists[0]);
+  const now = new KeyStore(store.directory);
+  assert.equal(now.root().revocationSeq, 2);
+  assert.ok(now.data.issued.a && now.data.root_seed);
+});
+
+test("a machine that knows a newer list teaches it to the owner", async () => {
+  const lab = await makeLab();
+  const { store, words } = await lab.init();
+  const token = (await lab.tool(store, "token", ["server"]))[0]!;
+  const lost = toBase64url(new Identity(newSeed()).fingerprint);
+  await lab.machine("server-1", token);
+  // The list reached the machine, and the hub now hides it.
+  const machineList = issueRevocations(store.rootIdentity(), 7, [fromBase64url(lost)]);
+  lab.teach("server-1", machineList);
+  const restored = newStore();
+  await lab.tool(restored, "init", ["--restore"], { answers: [words.join(" ")] });
+  const other = toBase64url(new Identity(newSeed()).fingerprint);
+  await lab.tool(restored, "revoke", [other]);
+  assert.deepEqual(new Set(restored.root().revoked()), new Set([lost, other]));
+  assert.equal(restored.root().revocationSeq, 8);
+});
+
+test("silence is not success", async () => {
+  const lab = await makeLab();
+  const { store } = await lab.init();
+  const token = (await lab.tool(store, "token", ["server"]))[0]!;
+  await lab.machine("server-1", token);
+  let time = Date.now();
+  const client = createSignedClient({
+    store,
+    url: ORIGIN,
+    now: () => (time += 4_000),
+    fetch: async (input: string, init?: RequestInit) =>
+      input.includes("/v1/sealed") ? Response.json({ parts: [] }) : lab.fetch(input, init),
+  });
+  const run = await client.tryRpc("/v1/run", { device_id: "server-1", command: "x" });
+  assert.equal(run.value.status, "unknown");
+  assert.ok(run.value.corr);
+  await assert.rejects(client.tryRpc("/v1/type", { device_id: "server-1", keys: "x" }), /did not answer/);
+  await assert.rejects(client.tryRpc("/v1/list_panes", { device_id: "server-1" }), /did not answer/);
+});
+
 test("the hub refuses strangers, stolen links, and takeovers", async () => {
   const lab = await makeLab();
   const { store } = await lab.init();
@@ -266,6 +350,8 @@ async function makeLab() {
   const state = fakeState();
   const devices = new Map<string, { object: DeviceDO; sockets: any[] }>();
   const wire: string[] = [];
+  const roots = new Map<string, Root>();
+  const lists = new Map<string, Buffer>();
   const env = {
     HUB_ORIGIN: ORIGIN,
     FLEET: { idFromName: (id: string) => id, get: () => fleet },
@@ -333,6 +419,10 @@ async function makeLab() {
     fetch: fetchHub,
     post,
     tool,
+    teach: (id: string, list: Uint8Array) => {
+      roots.get(id)!.updateRevocations(list);
+      lists.set(id, Buffer.from(list));
+    },
     legacy: () => highSecAuthorization(main, ORIGIN, fetchHub as typeof fetch) as Promise<string>,
     init: async () => {
       const store = newStore();
@@ -345,6 +435,7 @@ async function makeLab() {
       const query = new URLSearchParams({ root: toBase64url(pin), key: toBase64url(enrol.fingerprint) });
       const known = (await (await fetchHub(`${ORIGIN}/v1/trust/cert?${query}`)).json()) as Json;
       const root = new Root(pin, unb64(known.root_key));
+      roots.set(id, root);
       const identity = new Identity(newSeed());
       const certs = {
         enrol_cert: known.cert,
@@ -384,7 +475,15 @@ async function makeLab() {
               send(text: string) {
                 wire.push(text);
                 const message = JSON.parse(text) as Json;
-                if (message.type === "revocations") return root.updateRevocations(unb64(message.body.list));
+                if (message.type === "revocations") {
+                  try {
+                    root.updateRevocations(unb64(message.body.list));
+                    lists.set(id, unb64(message.body.list));
+                  } catch {
+                    // It has a newer one.
+                  }
+                  return;
+                }
                 if (message.type !== "sealed") return;
                 const say = (type: string, body: Json) =>
                   void entry.object.webSocketMessage(
@@ -399,11 +498,13 @@ async function makeLab() {
                 }
                 const seal = opened.reply.writer(identity);
                 const { type, payload } = opened.command;
-                if (type === "revocations") {
+                let learned: Json = { ok: true };
+                if (type === "revocations" && !(lists.get(id) && payload.equals(lists.get(id)!))) {
                   try {
                     root.updateRevocations(payload);
+                    lists.set(id, payload);
                   } catch {
-                    // The hub was faster.
+                    learned = lists.has(id) ? { ok: false, list: b64(lists.get(id)!) } : learned;
                   }
                 }
                 const { body = {} } = type === "revocations" ? {} : JSON.parse(payload.toString());
@@ -411,7 +512,7 @@ async function makeLab() {
                   type === "run"
                     ? { type: "result", body: { ok: true, exit_code: 0, stdout: `ran ${body.command}` } }
                     : type === "revocations"
-                      ? { type, body: { ok: true } }
+                      ? { type, body: learned }
                       : { type: "desktop", body: { ok: true, image_b64: "i".repeat(400_000) } };
                 const data = Buffer.from(JSON.stringify(answer));
                 for (let i = 0; i < data.length; i += 96 << 10) {

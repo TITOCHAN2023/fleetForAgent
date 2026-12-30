@@ -150,8 +150,11 @@ func (a *Agent) signalWakeLocked() {
 
 func (a *Agent) wakeFromSleep() (alreadyOnline bool) {
 	a.mu.Lock()
-	a.lastActivity = time.Now()
 	if a.ws != nil && a.conn == "online" {
+		// Only a signed command shows that the owner needs the phone awake.
+		if !a.signedOnlyLocked() {
+			a.lastActivity = time.Now()
+		}
 		a.sleeping = false
 		a.mu.Unlock()
 		return true
@@ -166,6 +169,7 @@ func (a *Agent) wakeFromSleep() (alreadyOnline bool) {
 		}
 		a.wakeCheck.wokenAt = now
 	}
+	a.lastActivity = time.Now()
 	a.sleeping = false
 	if a.conn == "sleeping" {
 		a.conn = "offline"

@@ -51,7 +51,7 @@ func (a *Agent) operationKey(corr, fp string) (string, string) {
 	// must not create a second receipt namespace for the same credential.
 	namespace := digestOperation(a.hubToken)
 	if a.signed != nil {
-		namespace = a.signed.rootFingerprint().String()
+		namespace = a.signed.pin.String()
 	}
 	key := digestOperation(namespace + "\x00" + fp + "\x00" + corr)
 	if a.cfgPath == "" {

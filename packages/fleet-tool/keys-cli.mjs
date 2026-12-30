@@ -33,6 +33,7 @@ const HELP = {
   approve: "approve <code>              approve the computer that shows this code",
   revoke: "revoke <label|machine|key>  cut off a machine token, a machine, or a computer",
   trust: "trust <machine>             accept the new key of a machine you set up again",
+  legacy: "legacy <machine...>         let the hub command machines that have no key of their own",
 };
 export const KEY_COMMANDS = Object.keys(HELP);
 export const KEY_HELP = Object.values(HELP).join("\n  ");
@@ -84,7 +85,7 @@ export async function runKeyCommand(command, args, context) {
     print(`This computer: ${joinCode(store.operator().fingerprint)}, may send commands until ${expires ? new Date(expires).toISOString().slice(0, 10) : "(not approved)"}`);
     const gone = new Set(store.root().revoked());
     for (const [key, item] of Object.entries(issued)) {
-      print(`${item.kind === "enrol" ? "Machine token" : "Computer"}: ${item.label}  ${key.slice(0, 12)}${gone.has(key) ? "  (revoked)" : ""}`);
+      print(`${item.kind === "enrol" ? "Machine token" : "Computer"}: ${item.label}  ${key}${gone.has(key) ? "  (revoked)" : ""}`);
     }
     return;
   }
@@ -136,12 +137,27 @@ export async function runKeyCommand(command, args, context) {
     print('Compare it with "Device key" on the settings page of that machine.');
     return;
   }
+
+  if (command === "legacy") {
+    if (!args.length) throw new Error("usage: legacy <machine...>");
+    for (const name of args) {
+      await client.allowHub(name);
+      print(`${name}: this computer uses the hub token for it, so whoever runs the hub can control it. This ends when the machine gets its own key.`);
+    }
+    return;
+  }
   throw new Error(`unknown command ${command}`);
+}
+
+/** Another process may have made keys while this one waited for a person. */
+function onlyOwner(data, pin) {
+  if (data && data.root !== pin) throw new Error("this computer already follows another owner key");
+  return { root: pin };
 }
 
 function remember(store, fingerprint, kind, label) {
   const key = toBase64url(fingerprint);
-  store.save({ issued: { ...store.data.issued, [key]: { kind, label, at: Date.now() } } });
+  store.update(({ issued }) => ({ issued: { ...issued, [key]: { kind, label, at: Date.now() } } }));
 }
 
 async function init(args, { store, url, token, fetch: send, print = console.log, person = terminal }) {
@@ -164,12 +180,12 @@ async function init(args, { store, url, token, fetch: send, print = console.log,
   const pin = toBase64url(root.fingerprint);
   if (store.exists && store.data.root !== pin) throw new Error("these words belong to another owner key");
   if (!store.data?.root_seed) {
-    store.save({
-      root: pin,
+    store.update((data) => ({
+      ...onlyOwner(data, pin),
       root_key: toBase64(root.publicKey.bytes),
       root_seed: toBase64(seed),
-      operator_seed: store.data?.operator_seed ?? toBase64(newSeed()),
-    });
+      operator_seed: data?.operator_seed ?? toBase64(newSeed()),
+    }));
   }
   const origin = new URL(url).origin;
   const at = Date.now();
@@ -194,9 +210,12 @@ async function init(args, { store, url, token, fetch: send, print = console.log,
     throw new Error("Need FLEET_TOKEN once, to show the hub which account is yours. Your key is saved; run `fleet-tool init` again with it.");
   }
   // A list that this computer forgot must not shrink with the next revocation.
-  await createSignedClient({ store, url, fetch: send }).hub("/v1/list_computers", {});
+  const { computers = [] } = await createSignedClient({ store, url, fetch: send }).hub("/v1/list_computers", {});
   print(`Ready. Your owner key: ${pin}`);
   print("Next: `fleet-tool token <label>` makes a token for each machine.");
+  if (computers.length) {
+    print("From now on this computer refuses machines without a key of their own. To keep using one through the hub until you move it: fleet-tool legacy <machine>");
+  }
 }
 
 async function newWords(ask, print) {
@@ -247,8 +266,11 @@ async function join(args, { store, url, fetch: send, print = console.log, pause 
     if (response.status === 404) continue;
     const reply = await response.json();
     if (!response.ok) throw new Error(reply.error || `hub error ${response.status}`);
-    const root = new Root(fromBase64url(pin), fromBase64(reply.root_key));
-    if (reply.revocations) root.updateRevocations(fromBase64(reply.revocations));
+    const list = reply.revocations ? fromBase64(reply.revocations) : null;
+    // What this computer already knows to be revoked stays revoked.
+    if (store.exists) store.learnRevocations(list);
+    const root = store.exists ? store.root() : new Root(fromBase64url(pin), fromBase64(reply.root_key));
+    if (list && !store.exists) root.updateRevocations(list);
     let cert;
     try {
       cert = root.verifyOperator(fromBase64(reply.cert));
@@ -259,14 +281,14 @@ async function join(args, { store, url, fetch: send, print = console.log, pause 
     if (toBase64url(cert.key.fingerprint) !== key) throw new Error("the hub sent the approval of another computer");
     // The old approval may still be there while a new one is on its way.
     if (store.data?.operator_expires && cert.expires <= store.data.operator_expires && cert.expires - Date.now() < 10 * DAY_MS) continue;
-    store.save({
-      root: pin,
+    store.update((data) => ({
+      ...onlyOwner(data, pin),
       root_key: reply.root_key,
       operator_seed: toBase64(seed),
       operator_cert: reply.cert,
       operator_expires: cert.expires,
-      ...(reply.revocations ? { revocations: reply.revocations } : {}),
-    });
+    }));
+    store.learnRevocations(list);
     print(`Approved until ${new Date(cert.expires).toISOString().slice(0, 10)}.`);
     return;
   }
@@ -283,9 +305,10 @@ async function revoke(name, { store, client, print }) {
     throw new Error(`"${name}" fits several keys; use one of: ${matches.map(([key]) => key.slice(0, 12)).join(", ")}`);
   }
   let [key] = matches[0] ?? [];
+  // After `init --restore` this computer has no list of what it issued.
+  if (!key && /^[\w-]{43}$/.test(name)) key = name;
   if (!key) {
-    const id = client.known.alias(name) ?? name;
-    key = client.known.key(id);
+    key = client.known.key(client.known.id(name));
     if (!key) {
       const device = await client.device(name);
       if (!device) throw new Error("this machine has no key of its own; delete its old token on the website");
@@ -295,13 +318,30 @@ async function revoke(name, { store, client, print }) {
   if (key === mine) throw new Error("this is the computer you are using; revoke it from another one");
   // Logging in first brings the newest list, so nothing already revoked is lost.
   await client.hub("/v1/list_computers", {});
-  const known = store.root();
-  const gone = new Set(known.revoked()).add(key);
-  const list = issueRevocations(root, known.revocationSeq + 1, [...gone].map((fp) => fromBase64url(fp)));
-  store.save({ revocations: toBase64(list) });
-  const { failed = [] } = await client.hub("/v1/trust/revocations", { revocations: toBase64(list) });
-  print(`Revoked ${name} (${key.slice(0, 12)}).`);
+  const gone = new Set([key]);
+  // A hub can hide a newer list after `init --restore`. A machine that has it
+  // answers with it, and then the next list must contain both.
+  for (let round = 1; ; round += 1) {
+    let seq = 0;
+    store.update(() => {
+      const known = store.root();
+      for (const old of known.revoked()) gone.add(old);
+      seq = known.revocationSeq + 1;
+      return { revocations: toBase64(issueRevocations(root, seq, [...gone].map((fp) => fromBase64url(fp)))) };
+    });
+    const missing = await spreadRevocations(store, client);
+    if (store.root().revocationSeq > seq && round < 5) continue;
+    print(`Revoked ${name} (${key.slice(0, 12)}).`);
+    if (missing.length) {
+      print(`Not confirmed by: ${missing.join(", ")}. They learn it with the next command or connection.`);
+    }
+    return;
+  }
+}
 
+/** Returns the machines that did not confirm the list. */
+async function spreadRevocations(store, client) {
+  const { failed = [] } = await client.hub("/v1/trust/revocations", { revocations: store.data.revocations });
   // Do not take the hub's word for it: ask every machine that is online.
   const { computers = [] } = await client.hub("/v1/list_computers", {});
   const missing = new Set(failed);
@@ -310,10 +350,8 @@ async function revoke(name, { store, client, print }) {
       const device = await client.device(computer.id);
       if (device && !(await client.sendRevocations(device))) missing.add(computer.id);
     } catch (error) {
-      if (!/revoked/.test(error.message)) missing.add(computer.id);
+      if (error.json?.code !== "NO_OWN_KEY" && !/revoked/.test(error.message)) missing.add(computer.id);
     }
   }
-  if (missing.size) {
-    print(`Not confirmed by: ${[...missing].join(", ")}. They learn it with the next command or connection.`);
-  }
+  return [...missing];
 }

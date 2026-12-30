@@ -473,7 +473,7 @@ func (a *Agent) handlePluginPeerPrepare(ctx context.Context, sink EnvelopeSink, 
 	// is waiting for consent. New work gets a cheap device-policy gate before
 	// any plugin binary is hashed.
 	a.mu.Lock()
-	if a.authRevoked || !a.enabled || a.permit == PermitOff {
+	if a.authRevoked || a.signedOnlyLocked() || !a.enabled || a.permit == PermitOff {
 		a.mu.Unlock()
 		a.sendPluginPeerFailure(ctx, sink, req.SessionID, req.RoundID, "DEVICE_DISABLED")
 		return false
@@ -520,7 +520,7 @@ func (a *Agent) handlePluginPeerPrepare(ctx context.Context, sink EnvelopeSink, 
 		}
 	}()
 	a.mu.Lock()
-	if a.authRevoked || !a.enabled || a.permit == PermitOff {
+	if a.authRevoked || a.signedOnlyLocked() || !a.enabled || a.permit == PermitOff {
 		a.mu.Unlock()
 		a.sendPluginPeerFailure(ctx, sink, req.SessionID, req.RoundID, "DEVICE_DISABLED")
 		return false

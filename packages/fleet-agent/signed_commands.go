@@ -197,7 +197,8 @@ func (a *Agent) handleSealed(ctx context.Context, env Envelope, opened func()) {
 	if cmd.Type == "revocations" {
 		result := map[string]any{"ok": true}
 		if err := s.learnRevocations(cmd.Payload); err != nil {
-			result = map[string]any{"ok": false, "error": err.Error()}
+			// An owner who lost newer lists gets this one back.
+			result = map[string]any{"ok": false, "error": err.Error(), "list": s.revocationList()}
 		}
 		_ = answer.send(ctx, Envelope{V: 1, Type: "revocations", T: now.UnixMilli(), Body: result})
 		return

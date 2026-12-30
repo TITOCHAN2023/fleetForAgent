@@ -266,7 +266,7 @@ func (a *Agent) publicSnapshot() State {
 	s := a.snapshot()
 	s.HubToken = a.publicTokenLocked()
 	if a.signed != nil {
-		s.OwnerKey = a.signed.rootFingerprint().String()
+		s.OwnerKey = a.signed.pin.String()
 		s.DeviceKey = a.signed.device.Fingerprint().String()
 	}
 	a.activityMu.Lock()
@@ -559,6 +559,12 @@ func (a *Agent) connect(hub string) error {
 	a.cancel = cancel
 	tok := a.hubToken
 	signedOnly := a.signedOnlyLocked()
+	if signedOnly {
+		// Opened while the hub was still trusted. Nothing else closes them if
+		// the old connection is already gone.
+		go closeRTCSessions(a.takeRTCSessionsLocked())
+		go cancelPluginPeers(a.takePluginPeersLocked())
+	}
 	if tok == "" && !signedOnly {
 		tok = os.Getenv("FLEET_HUB_TOKEN")
 	}

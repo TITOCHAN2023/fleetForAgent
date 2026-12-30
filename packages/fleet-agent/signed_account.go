@@ -33,6 +33,7 @@ const (
 // signedAccount is who this device obeys, and its own key.
 type signedAccount struct {
 	path       string
+	pin        trust.Fingerprint
 	deviceSeed []byte
 	device     *trust.Identity
 	enrolCert  []byte
@@ -99,10 +100,6 @@ func loadSignedAccount(path string) (*signedAccount, error) {
 	if saved.V != 2 {
 		return nil, fmt.Errorf("unknown version %d", saved.V)
 	}
-	s := &signedAccount{
-		path: path, deviceSeed: saved.DeviceSeed, enrolCert: saved.EnrolCert, deviceCert: saved.DeviceCert,
-		revocations: saved.Revocations, seen: newReplayLog(path),
-	}
 	key, err := trust.ParsePublicKey(saved.RootKey)
 	if err != nil {
 		return nil, err
@@ -110,7 +107,11 @@ func loadSignedAccount(path string) (*signedAccount, error) {
 	if key.Fingerprint().String() != saved.Root {
 		return nil, errors.New("the root key does not match its fingerprint")
 	}
-	if s.root, err = trust.NewRoot(key.Fingerprint(), saved.RootKey); err != nil {
+	s := &signedAccount{
+		path: path, pin: key.Fingerprint(), deviceSeed: saved.DeviceSeed, enrolCert: saved.EnrolCert, deviceCert: saved.DeviceCert,
+		revocations: saved.Revocations, seen: newReplayLog(path),
+	}
+	if s.root, err = trust.NewRoot(s.pin, saved.RootKey); err != nil {
 		return nil, err
 	}
 	if s.device, err = trust.NewIdentity(saved.DeviceSeed); err != nil {
@@ -142,7 +143,7 @@ func newReplayLog(accountPath string) *replayLog {
 // save is called with s.mu held, or before s is shared.
 func (s *signedAccount) save() error {
 	data, err := json.MarshalIndent(signedAccountJSON{
-		V: 2, Root: s.root.Key.Fingerprint().String(), RootKey: s.root.Key.Bytes(), DeviceSeed: s.deviceSeed,
+		V: 2, Root: s.pin.String(), RootKey: s.root.Key.Bytes(), DeviceSeed: s.deviceSeed,
 		EnrolCert: s.enrolCert, DeviceCert: s.deviceCert, Revocations: s.revocations,
 	}, "", "  ")
 	if err != nil {
@@ -150,8 +151,6 @@ func (s *signedAccount) save() error {
 	}
 	return writePrivateFile(s.path, data)
 }
-
-func (s *signedAccount) rootFingerprint() trust.Fingerprint { return s.root.Key.Fingerprint() }
 
 // learnRevocations takes a newer list from anywhere: the root key signed it.
 func (s *signedAccount) learnRevocations(raw []byte) error {
@@ -180,6 +179,12 @@ func (s *signedAccount) owner() *trust.Root {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.root
+}
+
+func (s *signedAccount) revocationList() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.revocations
 }
 
 // checkSelf fails once this device or its machine token was revoked.
@@ -225,16 +230,20 @@ func (a *Agent) acceptTokenLocked(token string) error {
 }
 
 // envTokenAllowed keeps a token left behind in a service file from replacing
-// the owner. In the Android app the environment is how the user's input arrives.
+// the owner, also before the device has reached the hub with its machine token.
+// In the Android app the environment is how the user's input arrives.
 func (a *Agent) envTokenAllowed(token string) bool {
-	if a.signed == nil && a.signedErr == nil {
+	if !a.signedOnlyLocked() {
 		return true
 	}
 	_, pin, err := trust.ParseMachineToken(token)
 	if err != nil {
 		return false
 	}
-	return embeddedMode() || (a.signed != nil && a.signed.rootFingerprint() == pin)
+	if embeddedMode() || (a.signed == nil && a.signedErr == nil) {
+		return true
+	}
+	return a.signed != nil && a.signed.pin == pin
 }
 
 // signedAuthorization logs this device in to the hub, pairing it first if the
@@ -258,7 +267,8 @@ func (a *Agent) signedAuthorization(ctx context.Context, wss string, client *htt
 		if err != nil {
 			return "", err
 		}
-		if s == nil || s.rootFingerprint() != pin || s.enrol != enrol.Fingerprint() {
+		fresh := s == nil || s.pin != pin || s.enrol != enrol.Fingerprint()
+		if fresh {
 			if s, err = pairDevice(ctx, client, origin, path, deviceID, enrol, pin, s); err != nil {
 				return "", err
 			}
@@ -267,6 +277,14 @@ func (a *Agent) signedAuthorization(ctx context.Context, wss string, client *htt
 		if a.hubToken != token {
 			a.mu.Unlock()
 			return "", errors.New("the machine token changed while connecting")
+		}
+		// Saved here and not while pairing: of two attempts at once only one
+		// may leave its key, on disk and in memory.
+		if fresh {
+			if err := s.save(); err != nil {
+				a.mu.Unlock()
+				return "", err
+			}
 		}
 		// The token is spent. Without it on disk, somebody who copies this
 		// machine's files cannot add machines of their own.
@@ -285,7 +303,7 @@ func (a *Agent) signedAuthorization(ctx context.Context, wss string, client *htt
 	if err := s.checkSelf(now); err != nil {
 		return "", fmt.Errorf("HIGH_SEC: this machine needs a new machine token: %w", err)
 	}
-	pin := s.rootFingerprint()
+	pin := s.pin
 	sig, err := trust.SignLogin(s.device, pin, origin, now)
 	if err != nil {
 		return "", err
@@ -316,7 +334,8 @@ func (a *Agent) signedAuthorization(ctx context.Context, wss string, client *htt
 	return signedScheme + " " + reply.Ticket, nil
 }
 
-// pairDevice pins the owner named by a machine token. The hub delivers the root
+// pairDevice pins the owner named by a machine token. The caller saves the
+// result. The hub delivers the root
 // key and certificates, and cannot replace them: the token has the fingerprint.
 func pairDevice(ctx context.Context, client *http.Client, origin, path, deviceID string, enrol *trust.Identity, pin trust.Fingerprint, old *signedAccount) (*signedAccount, error) {
 	var reply struct {
@@ -328,12 +347,12 @@ func pairDevice(ctx context.Context, client *http.Client, origin, path, deviceID
 	if err := trustRequest(ctx, client, http.MethodGet, origin+"/v1/trust/cert?"+query.Encode(), nil, &reply); err != nil {
 		return nil, err
 	}
-	s := &signedAccount{path: path, enrolCert: reply.Cert, enrol: enrol.Fingerprint(), deviceID: deviceID, seen: newReplayLog(path)}
+	s := &signedAccount{path: path, pin: pin, enrolCert: reply.Cert, enrol: enrol.Fingerprint(), deviceID: deviceID, seen: newReplayLog(path)}
 	var err error
 	if s.root, err = trust.NewRoot(pin, reply.RootKey); err != nil {
 		return nil, err
 	}
-	if old != nil && old.rootFingerprint() == pin {
+	if old != nil && old.pin == pin {
 		// Same owner: keep what is known to be revoked, the replay log, and
 		// the key that operators already know.
 		old.mu.Lock()
@@ -369,7 +388,7 @@ func pairDevice(ctx context.Context, client *http.Client, origin, path, deviceID
 	if s.deviceCert, err = trust.IssueDevice(enrol, s.device, deviceID, now); err != nil {
 		return nil, err
 	}
-	return s, s.save()
+	return s, nil
 }
 
 // trustRequest exchanges JSON with the hub. Byte slices travel as base64.
@@ -414,7 +433,7 @@ func shortKey(fp trust.Fingerprint) string { return fp.String()[:12] }
 func (a *Agent) publicTokenLocked() string {
 	switch {
 	case a.signed != nil:
-		return machineTokenPrefix + shortKey(a.signed.rootFingerprint())
+		return machineTokenPrefix + shortKey(a.signed.pin)
 	case a.signedOnlyLocked():
 		return machineTokenPrefix + "…"
 	}

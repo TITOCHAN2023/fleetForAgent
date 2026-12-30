@@ -84,9 +84,9 @@ Production `https://fleet.ginfo.cc` is not supposed to come from a laptop. `.git
 npx wrangler secret put ADMIN_EMAILS
 ```
 
-The public Worker has no deployment-wide machine-control credential. Configure the OAuth providers described in [Auth](auth.md), sign in, and issue one per-account `flt_1` token from Settings. Agents and the local Tool use Fleet-OAEP; remote MCP accepts Bearer only for session initialization. Every machine route stays scoped to that account.
+The public Worker's API is scoped per account and has no deployment-wide machine-control credential. This does not cover whoever operates the hub; see the security notes in section 5. Configure the OAuth providers described in [Auth](auth.md), sign in, and issue one per-account `flt_1` token from Settings. Agents and the local Tool use Fleet-OAEP; remote MCP accepts Bearer only for session initialization. Every machine route stays scoped to that account.
 
-`ADMIN_EMAILS` is a comma or whitespace list of cookie-session emails that may open `/ops` on this same Worker. Empty / unset = no admins. It never authenticates a machine-control request or adds authority beyond that user's existing account-scoped access. Do not put emails in `[vars]`.
+`ADMIN_EMAILS` is a comma or whitespace list of cookie-session emails that may open `/ops` on this same Worker. Empty / unset = no admins. The `/ops` page itself offers no machine controls. That does not limit the deployer: anyone who can change the Worker's code or storage is inside the trust boundary. Do not put emails in `[vars]`.
 
 Local debug:
 
@@ -314,7 +314,7 @@ Any Node host, or Neon + your usual frontend host. Console and hub are separate:
 - Devices only dial out. Home routers need no port map.
 - Token goes in the `Authorization` header, not the URL.
 - The three local permission levels run on the device; the hub cannot change them. They cover run/type and every plugin installation, removal, task, and peer operation. `allow` removes the extra click, not the destructive-command policy or plugin source/action/runtime/SHA-256 checks; changing between WSS and RTC cannot bypass this decision.
-- Worker machine access is always account-scoped; the optional ops allowlist grants no extra machine-control authority. The single-user Node hub requires `SELF_HOST_TOKEN` on a public bind (empty token is loopback-only), and possession grants full control of that instance.
+- Worker machine access is always account-scoped; the `/ops` page offers no machine controls. The hub is inside the trust boundary. It stores each account's signing key, and a device does not check whether the user personally signed an instruction. Someone who can change the running hub or its database could send instructions to devices set to automatic execution. The single-user Node hub requires `SELF_HOST_TOKEN` on a public bind (empty token is loopback-only), and possession grants full control of that instance.
 - Machines cannot ping each other. There is no LAN overlay.
 
 ---

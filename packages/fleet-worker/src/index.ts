@@ -9,7 +9,7 @@
  * and agents present Fleet-OAEP wraps. Every remote MCP request uses Bearer;
  * Streamable HTTP and classic SSE session IDs only identify state, never authorize it.
  * ADMIN_EMAILS is an optional cookie-session list for /ops on this same
- * Worker. It grants no extra machine-control authority.
+ * Worker. The page offers no machine controls.
  */
 
 import { cookieMutationAllowed } from "./request-origin.mjs";

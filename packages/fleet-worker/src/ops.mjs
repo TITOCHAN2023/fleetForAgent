@@ -4,9 +4,9 @@
  * Non-admins get 404 (no teaser).
  */
 
-export const BAN_COPY_ZH = "操作不了你的机子，只是用于异常账号识别";
+export const BAN_COPY_ZH = "封禁只会停止账号使用本服务，不会在机器上执行任何操作";
 export const BAN_COPY_EN =
-  "Cannot operate your machines. This is only for identifying abnormal accounts.";
+  "A ban only stops the account from using this service. It runs nothing on its machines.";
 
 export const FRESHNESS_NOTE =
   "Last-seen freshness only — not packet loss, congestion, or traffic.";

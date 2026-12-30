@@ -84,9 +84,9 @@ npx wrangler deploy
 npx wrangler secret put ADMIN_EMAILS
 ```
 
-公网 Worker 不存在部署级的机器控制万能凭据。先按[鉴权文档](auth.md)配置 OAuth，登录后在设置页给每个账号签发自己的 `flt_1`。Agent 和本地 Tool 使用 Fleet-OAEP；远程 MCP 只在初始化会话时接受 Bearer。所有机器路由始终按账号隔离。
+公网 Worker 的接口按账号隔离，没有配置跨账号的机器控制凭据。这不包括中枢的运营者，见第 5 节“安全”。先按[鉴权文档](auth.md)配置 OAuth，登录后在设置页给每个账号签发自己的 `flt_1`。Agent 和本地 Tool 使用 Fleet-OAEP；远程 MCP 只在初始化会话时接受 Bearer。所有机器路由始终按账号隔离。
 
-`ADMIN_EMAILS` 是 cookie 登录邮箱列表（逗号或空白分隔），只有这些邮箱能打开同一 Worker 上的 `/ops`。空 / 未设 = 没有管理员。它不能鉴权机器控制请求，也不会在该用户原有的账号内权限之外增加控制能力。不要把邮箱写进 `[vars]`。
+`ADMIN_EMAILS` 是 cookie 登录邮箱列表（逗号或空白分隔），只有这些邮箱能打开同一 Worker 上的 `/ops`。空 / 未设 = 没有管理员。`/ops` 页面本身不提供机器控制功能。这不限制部署者：能改 Worker 代码或存储的人仍在信任范围内。不要把邮箱写进 `[vars]`。
 
 本地调试：
 
@@ -341,7 +341,7 @@ npm run build
 - 本机三级权限在设备上执行，中枢改不了。它统一管理 run/type，以及所有插件安装、卸载、task 和 peer 操作；`allow` 只省掉额外点击，不放松危险命令策略和插件来源、action/runtime、SHA-256 等硬校验。
 - 危险命令拦截和插件 permit 决策都只在设备 Agent 执行。Worker、RTC 和 WSS 只是传递同一份 Envelope，换传输不能绕开这套决策。
 - 重置 Token 会先写撤销墓碑并下发签名的 `auth_revoked`，随后断开 WSS。Agent 把它当最高优先级事件，立即关闭全部 DataChannel，旧 Token 不再自动重连。
-- Worker 的机器访问永远按账号隔离；可选的 Ops 白名单不会增加机器控制权限。单用户 Node 中枢绑公网时必须设 `SELF_HOST_TOKEN`（空 token 只能 loopback），拿到它就能完全控制该实例。
+- Worker 的机器访问永远按账号隔离；`/ops` 页面不提供机器控制功能。中枢仍在信任范围内。它保存着账号的签名私钥，设备也不会验证一条指令是不是用户本人签发的。能修改线上程序或数据库的人，可以向设为自动执行的设备下发指令。单用户 Node 中枢绑公网时必须设 `SELF_HOST_TOKEN`（空 token 只能 loopback），拿到它就能完全控制该实例。
 - 机器之间互相 ping 不通是正常的：没有内网 overlay。
 
 ---

@@ -28,6 +28,6 @@ Start with `ask`. With `allow`, commands and plugins execute with the current se
 
 Keep account tokens out of screenshots, issue reports and shell history. Store only trusted MCP/runner credentials. The website uses a login cookie and local theme/language preferences; the plaintext generated token is shown once, not recoverable from its stored hash.
 
-Public Hub operational admins can inspect operational metadata and ban accounts, but have no special cross-account machine-control credential. The Hub operator still controls the deployed code and infrastructure.
+Public Hub operational admins can inspect operational metadata and ban accounts; the operations page has no machine controls. The hub is inside the trust boundary. It stores each account's signing key, and a device does not check whether the user personally signed an instruction. Someone who can change the running hub or its database could send instructions to devices set to automatic execution.
 
 For data handling questions, use the project's public issue tracker without including private data. For a security issue, follow [SECURITY.md](../../SECURITY.md).

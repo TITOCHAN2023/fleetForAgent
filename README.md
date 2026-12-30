@@ -90,7 +90,7 @@ Unit tests are not a two-machine proof. The intranet lab runs isolated Linux end
 | `src/routes/v1/` | Development website Hub routes |
 | `docs/en/`, `docs/zh/` | Bilingual documentation |
 
-Ops access via `ADMIN_EMAILS` provides operational metadata and account-ban controls, not cross-account machine-control authority. A ban can affect availability; it does not grant permission to run commands on another account's device.
+Ops access via `ADMIN_EMAILS` provides operational metadata and account-ban controls; the page has no machine controls. The hub is inside the trust boundary. It stores each account's signing key, and a device does not check whether the user personally signed an instruction. Someone who can change the running hub or its database could send instructions to devices set to automatic execution.
 
 ## License
 

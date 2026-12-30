@@ -15,6 +15,7 @@ Include the affected commit/version, deployment type, prerequisites, expected an
 - Possession of an account token grants broad authority within that account, subject to device permission. Treat it like remote shell access.
 - Token reset revokes existing credentials. It is not a transaction rollback for external effects already performed.
 - `ask` requires local approval; `allow` permits commands and plugins without another click. Deny patterns cannot safely classify every shell program.
+- The hub is inside the trust boundary. It stores each account's signing key, and a device does not check whether the user personally signed an instruction. Someone who can change the running hub or its database could send instructions to devices set to automatic execution.
 - The Hub sees relayed content. TLS and RTC do not provide an end-to-end confidentiality claim against all trusted components.
 - Release SHA-256 checks detect changed bytes, not whether the publisher is trustworthy. Build provenance and self-reported `/source` metadata have distinct limits.
 - Use supported current releases. Older binaries may remain wire-compatible without containing later security fixes. Read release notes before upgrading a busy machine.

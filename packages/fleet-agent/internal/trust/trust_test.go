@@ -2,7 +2,7 @@ package trust
 
 import (
 	"bytes"
-	"encoding/base64"
+	"crypto/hpke"
 	"encoding/json"
 	"os"
 	"strings"
@@ -87,20 +87,37 @@ func TestCommandAndResult(t *testing.T) {
 		cmd.Operator.Key.Fingerprint() != operator.Fingerprint() {
 		t.Fatalf("got %+v", cmd)
 	}
-	answer := must(reply.Seal(device, Result{Index: 1, Final: true, Payload: []byte("ok")}))
-	res := must(mine.Open(target.Key, answer))
-	if res.Index != 1 || !res.Final || string(res.Payload) != "ok" {
+	w1, w2 := must(reply.Writer(device)), must(reply.Writer(device))
+	first := must(w1.Seal(Result{Payload: []byte("a")}))
+	last := must(w1.Seal(Result{Final: true, Payload: []byte("b")}))
+	must(w2.Seal(Result{Payload: []byte("c")}))
+	otherLast := must(w2.Seal(Result{Final: true, Payload: []byte("d")}))
+	_, err = w1.Seal(Result{})
+	refuse(t, "writing after the end", err, "has ended")
+
+	in := must(mine.Reader(target.Key))
+	_, err = in.Open(last)
+	refuse(t, "a skipped part", err, "out of order")
+	if res := must(in.Open(first)); res.Final || string(res.Payload) != "a" || in.Done() {
+		t.Fatalf("got %+v", res)
+	}
+	_, err = in.Open(first)
+	refuse(t, "a repeated part", err, "out of order")
+	_, err = in.Open(otherLast)
+	refuse(t, "a part of another answer", err, "another answer")
+	if res := must(in.Open(last)); !res.Final || string(res.Payload) != "b" || !in.Done() {
 		t.Fatalf("got %+v", res)
 	}
 
-	other, otherReply := seal(operator, operatorCert, command())
-	_ = other
-	_, err = otherReply.Open(target.Key, answer)
+	_, otherReply := seal(operator, operatorCert, command())
+	_, err = must(otherReply.Reader(target.Key)).Open(first)
 	refuse(t, "a result for another command", err, "authentication failed")
-	_, err = mine.Open(target.Key, flip(answer, -1))
+	_, err = must(mine.Reader(target.Key)).Open(flip(first, -1))
 	refuse(t, "a changed result", err, "authentication failed")
-	_, err = mine.Open(mallory.Public(), answer)
-	refuse(t, "a result by another key", err, "bad signature")
+	_, err = mine.Reader(mallory.Public())
+	refuse(t, "another device's key", err, "another device")
+	_, err = reply.Writer(mallory)
+	refuse(t, "a result by another device", err, "another device")
 }
 
 func TestHostileHub(t *testing.T) {
@@ -118,6 +135,19 @@ func TestHostileHub(t *testing.T) {
 
 	_, err = pinned().VerifyDevice(enrolCert, must(IssueDevice(mallory, mallory, "device-1", now)), now)
 	refuse(t, "a swapped device key", err, "bad signature")
+	// A leaked machine token lets the hub certify a device's real signing key
+	// with an encryption key of its own. That must be a different device.
+	mixed := must(ParsePublicKey(append(bytes.Clone(device.pub.raw[:signKeySize]), mallory.pub.raw[signKeySize:]...)))
+	if mixed.Fingerprint() == device.Fingerprint() {
+		t.Fatal("the fingerprint does not cover the encryption key")
+	}
+	mixedCert := must(issue(enrol, Certificate{Role: RoleDevice, Key: mixed, DeviceID: "device-1", IssuedAt: now}))
+	spied, _, err := SealCommand(operator, operatorCert, root.Fingerprint(), must(pinned().VerifyDevice(enrolCert, mixedCert, now)), command())
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuse(t, "a command relayed to the real device", open(relay(t, spied, mixed.fp), now), "someone else")
+
 	for _, at := range []int{-SignatureSize, -1} {
 		_, err = pinned().VerifyOperator(flip(operatorCert, at), now)
 		refuse(t, "half a hybrid signature", err, "bad signature")
@@ -144,9 +174,33 @@ func TestHostileHub(t *testing.T) {
 	refuse(t, "a long-lived command", open(s, now), "lifetime")
 }
 
+// relay opens a command with mallory's encryption key and seals the signed
+// contents again for the real device.
+func relay(t *testing.T, sealed []byte, readAs Fingerprint) []byte {
+	t.Helper()
+	enc, ct := sealed[1:1+encapsulatedSize], sealed[1+encapsulatedSize:]
+	plain, err := must(hpke.NewRecipient(enc, mallory.box, hpke.HKDFSHA256(), hpke.AES256GCM(), commandInfo(readAs))).Open(nil, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, to, err := hpke.NewSender(device.pub.box, hpke.HKDFSHA256(), hpke.AES256GCM(), commandInfo(device.pub.fp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(append([]byte{Version}, enc...), must(to.Seal(nil, plain))...)
+}
+
 func TestRevocation(t *testing.T) {
 	_, err := IssueOperator(root, operator.Public(), now, time.Time{})
 	refuse(t, "an endless operator", err, "needs an end")
+	_, err = IssueOperator(root, operator.Public(), now, now.Add(MaxOperatorLife+time.Second))
+	refuse(t, "a long-lived operator", err, "too long")
+	_, err = IssueEnrol(root, enrol.Public(), now, time.UnixMilli(0))
+	refuse(t, "an end that would read as none", err, "before it starts")
+	for _, id := range []string{"", "a b", "caf\xc3\xa9", "\xff"} {
+		_, err = IssueDevice(enrol, device, id, now)
+		refuse(t, "device id "+id, err, "device id")
+	}
 	_, err = pinned().VerifyOperator(operatorCert, now.Add(30*24*time.Hour))
 	refuse(t, "an expired operator", err, "expired")
 
@@ -184,7 +238,7 @@ func FuzzOpenRecord(f *testing.F) {
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		_, _, _ = splitRecord(raw)
 		r := reader{rest: raw}
-		_, _, _, _ = r.string(), r.int(), r.bytes(), r.end()
+		_, _, _, _ = r.text(), r.int(), r.bytes(), r.end()
 	})
 }
 
@@ -229,7 +283,7 @@ func TestSharedVectors(t *testing.T) {
 		file.Root, file.MachineToken = root.Fingerprint().String(), token
 		file.Go = vector{operatorCert, enrolCert, deviceCert,
 			must(IssueRevocations(root, 7, []Fingerprint{mallory.Fingerprint()})), sealed,
-			must(reply.Seal(device, Result{Index: 3, Final: true, Payload: []byte("done")}))}
+			must(must(reply.Writer(device)).Seal(Result{Final: true, Payload: []byte("done")}))}
 		out := must(json.MarshalIndent(file, "", "  "))
 		if err := os.WriteFile(vectorsPath, append(out, '\n'), 0o644); err != nil {
 			t.Fatal(err)
@@ -259,8 +313,8 @@ func TestSharedVectors(t *testing.T) {
 		if cmd.RevocationSeq != 7 || string(cmd.Payload) != `{"command":"uptime"}` {
 			t.Fatalf("%s: got %+v", name, cmd)
 		}
-		res, err := reply.Open(device.Public(), v.Result)
-		if err != nil || res.Index != 3 || base64.StdEncoding.EncodeToString(res.Payload) != "ZG9uZQ==" {
+		res, err := must(reply.Reader(device.Public())).Open(v.Result)
+		if err != nil || !res.Final || string(res.Payload) != "done" {
 			t.Fatal(name, res, err)
 		}
 	}

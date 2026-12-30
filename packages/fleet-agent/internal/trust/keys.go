@@ -20,16 +20,18 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
 const (
 	SeedSize        = 32
 	FingerprintSize = sha256.Size
-	PublicKeySize   = ed25519.PublicKeySize + mldsa.MLDSA65PublicKeySize
 	SignatureSize   = ed25519.SignatureSize + mldsa.MLDSA65SignatureSize
-	// BoxKeySize is an X-Wing public key: ML-KEM-768, then X25519.
-	BoxKeySize = 1184 + 32
+	// PublicKeySize covers Ed25519, ML-DSA-65, and X-Wing (ML-KEM-768, X25519).
+	PublicKeySize = signKeySize + boxKeySize
+	signKeySize   = ed25519.PublicKeySize + mldsa.MLDSA65PublicKeySize
+	boxKeySize    = 1184 + 32
 
 	// Version is the first byte of everything sealed.
 	Version = 2
@@ -57,11 +59,14 @@ type Identity struct {
 	pub   *PublicKey
 }
 
-// PublicKey verifies hybrid signatures.
+// PublicKey verifies hybrid signatures and receives encrypted messages. Its
+// fingerprint covers both parts: otherwise somebody could pair a known signing
+// key with an encryption key of their own and read along.
 type PublicKey struct {
 	raw   []byte
 	ed    ed25519.PublicKey
 	mldsa *mldsa.PublicKey
+	box   hpke.PublicKey
 	fp    Fingerprint
 }
 
@@ -91,15 +96,13 @@ func NewIdentity(seed []byte) (*Identity, error) {
 	if id.box, err = hpke.MLKEM768X25519().NewPrivateKey(keys[2]); err != nil {
 		return nil, err
 	}
-	id.pub, err = ParsePublicKey(append(bytes.Clone(id.ed.Public().(ed25519.PublicKey)), id.mldsa.PublicKey().Bytes()...))
+	id.pub, err = ParsePublicKey(slices.Concat(
+		id.ed.Public().(ed25519.PublicKey), id.mldsa.PublicKey().Bytes(), id.box.PublicKey().Bytes()))
 	return id, err
 }
 
 func (id *Identity) Public() *PublicKey       { return id.pub }
 func (id *Identity) Fingerprint() Fingerprint { return id.pub.fp }
-
-// BoxKey is the public key others encrypt to.
-func (id *Identity) BoxKey() []byte { return id.box.PublicKey().Bytes() }
 
 func (id *Identity) sign(label string, message []byte) ([]byte, error) {
 	m := labelled(label, message)
@@ -115,7 +118,11 @@ func ParsePublicKey(raw []byte) (*PublicKey, error) {
 		return nil, fmt.Errorf("trust: public key must be %d bytes", PublicKeySize)
 	}
 	raw = bytes.Clone(raw)
-	pq, err := mldsa.NewPublicKey(mldsa.MLDSA65(), raw[ed25519.PublicKeySize:])
+	pq, err := mldsa.NewPublicKey(mldsa.MLDSA65(), raw[ed25519.PublicKeySize:signKeySize])
+	if err != nil {
+		return nil, err
+	}
+	box, err := hpke.MLKEM768X25519().NewPublicKey(raw[signKeySize:])
 	if err != nil {
 		return nil, err
 	}
@@ -123,6 +130,7 @@ func ParsePublicKey(raw []byte) (*PublicKey, error) {
 		raw:   raw,
 		ed:    ed25519.PublicKey(raw[:ed25519.PublicKeySize]),
 		mldsa: pq,
+		box:   box,
 		fp:    sha256.Sum256(labelled("fleet/2 key", raw)),
 	}, nil
 }

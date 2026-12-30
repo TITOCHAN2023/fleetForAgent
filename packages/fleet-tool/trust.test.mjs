@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   Identity,
   MAX_COMMAND_LIFE_MS,
+  PublicKey,
   Root,
   issueDevice,
   issueEnrol,
@@ -54,9 +55,9 @@ test("a command reaches the device and its answer comes back", () => {
   const got = openCommand(device, ID, pinned(), sent.sealed, NOW + 1000);
   assert.equal(got.command.type, "run");
   assert.equal(got.command.payload.toString(), '{"command":"uptime"}');
-  const answer = got.reply.seal(device, { index: 0, final: true, payload: Buffer.from("ok") });
-  const result = sent.reply.open(target.key, answer);
-  assert.deepEqual({ ...result, payload: result.payload.toString() }, { index: 0, final: true, payload: "ok" });
+  const answer = got.reply.writer(device)({ final: true, payload: Buffer.from("ok") });
+  const result = sent.reply.reader(target.key)(answer);
+  assert.deepEqual([result.final, result.payload.toString()], [true, "ok"]);
 });
 
 test("the hub cannot make its own keys count", () => {
@@ -68,6 +69,12 @@ test("the hub cannot make its own keys count", () => {
   assert.throws(() => openCommand(device, ID, pinned(), seal({}, { by: mallory }).sealed, NOW), /bad signature/);
   // A swapped device key would let the hub read commands.
   assert.throws(() => pinned().verifyDevice(enrolCert, issueDevice(mallory, mallory, ID, NOW), NOW), /bad signature/);
+});
+
+test("a leaked machine token cannot swap a device's encryption key", () => {
+  const signing = device.publicKey.bytes.subarray(0, 32 + 1952);
+  const mixed = new PublicKey(Buffer.concat([signing, mallory.publicKey.bytes.subarray(32 + 1952)]));
+  assert.notDeepEqual(mixed.fingerprint, device.fingerprint);
 });
 
 test("machine tokens and devices cannot send commands", () => {
@@ -101,7 +108,15 @@ test("changed, redirected, stale, and future commands are refused", () => {
 
 test("certificates end, can be revoked, and revocations cannot be undone", () => {
   assert.throws(() => issueOperator(root, operator.publicKey, NOW, 0), /needs an end/);
+  assert.throws(() => issueOperator(root, operator.publicKey, NOW, NOW + 30 * DAY + 1), /too long/);
   assert.throws(() => pinned().verifyOperator(operatorCert, NOW + 30 * DAY), /expired/);
+  for (const bad of [NaN, "soon", null]) {
+    assert.throws(() => pinned().verifyOperator(operatorCert, bad), /bad time/);
+    assert.throws(() => openCommand(device, ID, pinned(), seal().sealed, bad), /bad time/);
+  }
+  for (const id of ["", "a b", "café", "a\n"]) {
+    assert.throws(() => issueDevice(enrol, device, id, NOW), /device id/);
+  }
   const owner = pinned();
   owner.updateRevocations(issueRevocations(root, 5, [operator.fingerprint, enrol.fingerprint]));
   assert.throws(() => openCommand(device, ID, owner, seal().sealed, NOW), /operator key was revoked/);
@@ -117,11 +132,23 @@ test("the hub cannot forge, swap, or change results", () => {
   const first = seal();
   const second = seal();
   const { reply } = openCommand(device, ID, pinned(), first.sealed, NOW);
-  const answer = reply.seal(device, { index: 0, final: false, payload: Buffer.from("x") });
-  assert.throws(() => second.reply.open(target.key, answer), /another key/);
-  assert.throws(() => first.reply.open(target.key, flip(answer, -1)), /was changed/);
-  assert.throws(() => first.reply.open(mallory.publicKey, answer), /bad signature/);
-  assert.throws(() => reply.seal(mallory, { index: 0, final: true, payload: Buffer.from("x") }), /another device/);
+  const part = (text, final = false) => ({ final, payload: Buffer.from(text) });
+  const [one, two] = [reply.writer(device), reply.writer(device)];
+  const [a, b] = [one(part("a")), one(part("b", true))];
+  two(part("c"));
+  const d = two(part("d", true));
+  assert.throws(() => one(part("e")), /has ended/);
+  assert.throws(() => second.reply.reader(target.key)(a), /another key/);
+  assert.throws(() => first.reply.reader(target.key)(flip(a, -1)), /was changed/);
+  assert.throws(() => first.reply.reader(mallory.publicKey), /another device/);
+  assert.throws(() => reply.writer(mallory), /another device/);
+
+  const read = first.reply.reader(target.key);
+  assert.throws(() => read(b), /out of order/);
+  assert.equal(read(a).payload.toString(), "a");
+  assert.throws(() => read(a), /out of order/);
+  assert.throws(() => read(d), /another answer/);
+  assert.deepEqual([read(b).final, first.reply.reader(target.key)(a).final], [true, false]);
 });
 
 test("a machine token survives copying or is refused", () => {
@@ -140,8 +167,8 @@ const vectorsURL = new URL("./trust-vectors.json", import.meta.url);
 function makeVector() {
   const { sealed, reply } = seal({ id: Buffer.alloc(16, 9), revocationSeq: 7 });
   const opened = openCommand(device, ID, pinned(), sealed, NOW);
-  const result = opened.reply.seal(device, { index: 3, final: true, payload: Buffer.from("done") });
-  reply.open(target.key, result);
+  const result = opened.reply.writer(device)({ final: true, payload: Buffer.from("done") });
+  reply.reader(target.key)(result);
   const fields = {
     operatorCert,
     enrolCert,
@@ -171,6 +198,6 @@ test("both implementations read each other's messages", () => {
     assert.equal(got.payload.toString(), '{"command":"uptime"}', from);
     assert.equal(got.revocationSeq, 7, from);
     assert.deepEqual(got.id, Buffer.alloc(16, 9), from);
-    assert.equal(reply.open(device.publicKey, v.result).index, 3, from);
+    assert.equal(reply.reader(device.publicKey)(v.result).payload.toString(), "done", from);
   }
 });

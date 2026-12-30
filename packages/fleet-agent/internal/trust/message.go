@@ -59,16 +59,19 @@ func SealCommand(operator *Identity, operatorCert []byte, root Fingerprint, devi
 	if device.Role != RoleDevice {
 		return nil, nil, errors.New("trust: commands go to devices only")
 	}
+	if !isText(cmd.Type) {
+		return nil, nil, errors.New("trust: bad command type")
+	}
 	var body writer
 	body.bytes(root[:])
-	body.string(device.DeviceID)
+	body.text(device.DeviceID)
 	body.bytes(device.Key.fp[:])
 	body.bytes(operator.pub.fp[:])
 	body.bytes(cmd.ID[:])
 	body.int(cmd.IssuedAt.UnixMilli())
 	body.int(cmd.Expires.UnixMilli())
 	body.int(cmd.RevocationSeq)
-	body.string(cmd.Type)
+	body.text(cmd.Type)
 	body.bytes(cmd.Payload)
 	signed, err := signRecord(operator, labelCommand, body)
 	if err != nil {
@@ -78,11 +81,7 @@ func SealCommand(operator *Identity, operatorCert []byte, root Fingerprint, devi
 	plain.bytes(operatorCert)
 	plain.bytes(signed)
 
-	key, err := hpke.MLKEM768X25519().NewPublicKey(device.BoxKey)
-	if err != nil {
-		return nil, nil, err
-	}
-	enc, sender, err := hpke.NewSender(key, hpke.HKDFSHA256(), hpke.AES256GCM(), commandInfo(device.Key.fp))
+	enc, sender, err := hpke.NewSender(device.Key.box, hpke.HKDFSHA256(), hpke.AES256GCM(), commandInfo(device.Key.fp))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -135,14 +134,14 @@ func OpenCommand(device *Identity, deviceID string, root *Root, sealed []byte, n
 	var account, target, sender Fingerprint
 	cmd := &Command{Operator: operator}
 	r.fixed(account[:])
-	id := r.string()
+	id := r.text()
 	r.fixed(target[:])
 	r.fixed(sender[:])
 	r.fixed(cmd.ID[:])
 	cmd.IssuedAt = time.UnixMilli(r.int())
 	cmd.Expires = time.UnixMilli(r.int())
 	cmd.RevocationSeq = r.int()
-	cmd.Type = r.string()
+	cmd.Type = r.text()
 	cmd.Payload = r.bytes()
 	if err := r.end(); err != nil {
 		return nil, nil, err
@@ -174,44 +173,82 @@ func newReply(secret []byte, id MessageID, device Fingerprint) (*Reply, error) {
 	return &Reply{id: id, device: device, aead: aead}, err
 }
 
-// Result is one part of a device's answer. Index counts parts from zero, and
-// Final marks the last, so the hub cannot reorder or cut an answer unnoticed.
+// Result is one part of a device's answer.
 type Result struct {
-	Index   int64
 	Final   bool
 	Payload []byte
 }
 
-func (p *Reply) Seal(device *Identity, res Result) ([]byte, error) {
+// AnswerWriter seals the parts of one answer. Answering the same command again
+// takes a new writer.
+type AnswerWriter struct {
+	reply  *Reply
+	device *Identity
+	answer MessageID
+	next   int64
+	done   bool
+}
+
+func (p *Reply) Writer(device *Identity) (*AnswerWriter, error) {
 	if device.pub.fp != p.device {
 		return nil, errors.New("trust: another device's reply")
 	}
+	return &AnswerWriter{reply: p, device: device, answer: NewMessageID()}, nil
+}
+
+func (a *AnswerWriter) Seal(res Result) ([]byte, error) {
+	if a.done {
+		return nil, errors.New("trust: the answer has ended")
+	}
 	var body writer
-	body.bytes(p.device[:])
-	body.bytes(p.id[:])
-	body.int(res.Index)
+	body.bytes(a.reply.device[:])
+	body.bytes(a.reply.id[:])
+	body.bytes(a.answer[:])
+	body.int(a.next)
 	final := int64(0)
 	if res.Final {
 		final = 1
 	}
 	body.int(final)
 	body.bytes(res.Payload)
-	signed, err := signRecord(device, labelResult, body)
+	signed, err := signRecord(a.device, labelResult, body)
 	if err != nil {
 		return nil, err
 	}
-	// A random nonce: a device may answer the same command again after a restart.
+	a.next++
+	a.done = res.Final
+	// Random nonces: every answer to a command uses the same key.
 	out := make([]byte, 1+replyNonceSize, 1+replyNonceSize+len(signed)+gcmTagSize)
 	out[0] = Version
 	rand.Read(out[1:])
-	return p.aead.Seal(out, out[1:], signed, nil), nil
+	return a.reply.aead.Seal(out, out[1:], signed, nil), nil
 }
 
-func (p *Reply) Open(device *PublicKey, sealed []byte) (*Result, error) {
+// AnswerReader accepts the parts of one answer in order, so the hub cannot
+// reorder them or mix two answers. An answer is complete only when Done says so.
+type AnswerReader struct {
+	reply  *Reply
+	device *PublicKey
+	answer MessageID
+	next   int64
+	done   bool
+}
+
+func (p *Reply) Reader(device *PublicKey) (*AnswerReader, error) {
+	if device.fp != p.device {
+		return nil, errors.New("trust: another device's reply")
+	}
+	return &AnswerReader{reply: p, device: device}, nil
+}
+
+func (a *AnswerReader) Done() bool { return a.done }
+
+// Open leaves the reader unchanged when it returns an error.
+func (a *AnswerReader) Open(sealed []byte) (*Result, error) {
 	if len(sealed) < 1+replyNonceSize || sealed[0] != Version {
 		return nil, errEncoding
 	}
-	signed, err := p.aead.Open(nil, sealed[1:1+replyNonceSize], sealed[1+replyNonceSize:], nil)
+	signed, err := a.reply.aead.Open(nil, sealed[1:1+replyNonceSize], sealed[1+replyNonceSize:], nil)
 	if err != nil {
 		return nil, fmt.Errorf("trust: result: %w", err)
 	}
@@ -219,23 +256,31 @@ func (p *Reply) Open(device *PublicKey, sealed []byte) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := device.verify(labelResult, body, sig); err != nil {
+	if err := a.device.verify(labelResult, body, sig); err != nil {
 		return nil, err
 	}
 	r := reader{rest: body}
 	var from Fingerprint
-	var id MessageID
+	var id, answer MessageID
 	r.fixed(from[:])
 	r.fixed(id[:])
-	res := &Result{Index: r.int()}
+	r.fixed(answer[:])
+	index := r.int()
 	final := r.int()
-	res.Final = final == 1
-	res.Payload = r.bytes()
+	res := &Result{Final: final == 1, Payload: r.bytes()}
 	if err := r.end(); err != nil {
 		return nil, err
 	}
-	if from != p.device || device.fp != p.device || id != p.id || final > 1 {
+	switch {
+	case from != a.reply.device || id != a.reply.id || final > 1:
 		return nil, errors.New("trust: result belongs to another command")
+	case a.next > 0 && answer != a.answer:
+		return nil, errors.New("trust: result belongs to another answer")
+	case a.done || index != a.next:
+		return nil, errors.New("trust: result is out of order")
 	}
+	a.answer = answer
+	a.next++
+	a.done = res.Final
 	return res, nil
 }

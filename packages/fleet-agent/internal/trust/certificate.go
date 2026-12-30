@@ -19,13 +19,16 @@ const (
 	RoleDevice Role = "device"
 )
 
+// MaxOperatorLife is the longest a hub can keep a revoked operator alive by
+// withholding the revocation.
+const MaxOperatorLife = 30 * 24 * time.Hour
+
 // Certificate binds a public key to a role. Read one only through
 // VerifyOperator or VerifyDevice.
 type Certificate struct {
 	Role     Role
 	Issuer   Fingerprint
 	Key      *PublicKey
-	BoxKey   []byte // devices only
 	DeviceID string // devices only
 	IssuedAt time.Time
 	Expires  time.Time // zero: no end
@@ -36,11 +39,10 @@ func issue(id *Identity, c Certificate) ([]byte, error) {
 		return nil, err
 	}
 	var w writer
-	w.string(string(c.Role))
+	w.text(string(c.Role))
 	w.bytes(id.pub.fp[:])
 	w.bytes(c.Key.raw)
-	w.bytes(c.BoxKey)
-	w.string(c.DeviceID)
+	w.text(c.DeviceID)
 	w.int(c.IssuedAt.UnixMilli())
 	if c.Expires.IsZero() {
 		w.int(0)
@@ -62,7 +64,7 @@ func IssueEnrol(root *Identity, key *PublicKey, now, expires time.Time) ([]byte,
 // IssueDevice runs on the device itself, with the key from its machine token.
 func IssueDevice(enrol, device *Identity, deviceID string, now time.Time) ([]byte, error) {
 	return issue(enrol, Certificate{
-		Role: RoleDevice, Key: device.pub, BoxKey: device.BoxKey(), DeviceID: deviceID, IssuedAt: now,
+		Role: RoleDevice, Key: device.pub, DeviceID: deviceID, IssuedAt: now,
 	})
 }
 
@@ -74,9 +76,11 @@ func (c *Certificate) check() error {
 		return fmt.Errorf("trust: unknown role %q", c.Role)
 	case c.Role == RoleOperator && c.Expires.IsZero():
 		return errors.New("trust: an operator certificate needs an end")
-	case device != (len(c.BoxKey) == BoxKeySize) || !device && len(c.BoxKey) != 0:
-		return errors.New("trust: wrong encryption key in certificate")
-	case device != (c.DeviceID != "") || len(c.DeviceID) > 128:
+	case !c.Expires.IsZero() && !c.Expires.After(c.IssuedAt):
+		return errors.New("trust: certificate ends before it starts")
+	case c.Role == RoleOperator && c.Expires.Sub(c.IssuedAt) > MaxOperatorLife:
+		return errors.New("trust: operator certificate lasts too long")
+	case device != (c.DeviceID != "") || len(c.DeviceID) > 128 || !isText(c.DeviceID):
 		return errors.New("trust: wrong device id in certificate")
 	}
 	return nil
@@ -91,11 +95,10 @@ func verifyCertificate(raw []byte, issuer *PublicKey, role Role, revoked *Revoca
 		return nil, err
 	}
 	r := reader{rest: body}
-	c := &Certificate{Role: Role(r.string())}
+	c := &Certificate{Role: Role(r.text())}
 	r.fixed(c.Issuer[:])
 	key := r.bytes()
-	c.BoxKey = r.bytes()
-	c.DeviceID = r.string()
+	c.DeviceID = r.text()
 	c.IssuedAt = time.UnixMilli(r.int())
 	if end := r.int(); end != 0 {
 		c.Expires = time.UnixMilli(end)

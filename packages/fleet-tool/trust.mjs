@@ -24,13 +24,16 @@ import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 
 export const SEED_SIZE = 32;
 export const FINGERPRINT_SIZE = 32;
-export const PUBLIC_KEY_SIZE = 32 + 1952;
+/** Ed25519, ML-DSA-65, then X-Wing (ML-KEM-768 and X25519). */
+export const PUBLIC_KEY_SIZE = 32 + 1952 + 1184 + 32;
 export const SIGNATURE_SIZE = 64 + 3309;
-export const BOX_KEY_SIZE = 1184 + 32;
 export const MAX_COMMAND_LIFE_MS = 10 * 60_000;
 export const CLOCK_SKEW_MS = 2 * 60_000;
+/** The longest a hub can keep a revoked operator alive by withholding the news. */
+export const MAX_OPERATOR_LIFE_MS = 30 * 86_400_000;
 
 const VERSION = 2;
+const SIGN_KEY_SIZE = 32 + 1952;
 const ENCAPSULATED_SIZE = 1088 + 32;
 const MAX_REVOCATIONS = 4096;
 const TOKEN_PREFIX = "flt_2m.";
@@ -73,6 +76,15 @@ function encode(...fields) {
   return Buffer.concat(parts);
 }
 
+/** Names are printable ASCII, so both implementations, and people, see the same one. */
+const isText = (value) => typeof value === "string" && !/[^!-~]/.test(value);
+
+/** The clock must be a number: any comparison with NaN would pass as "not expired". */
+function clock(now) {
+  if (!Number.isSafeInteger(now) || now < 0) fail("bad time");
+  return now;
+}
+
 class Reader {
   constructor(bytes) {
     this.rest = Buffer.from(bytes);
@@ -86,8 +98,10 @@ class Reader {
     if (size !== undefined && field.length !== size) fail("malformed record");
     return field;
   }
-  string() {
-    return this.bytes().toString("utf8");
+  text() {
+    const value = this.bytes().toString("latin1");
+    if (!isText(value)) fail("malformed record");
+    return value;
   }
   int() {
     const value = this.bytes(8).readBigUInt64BE();
@@ -108,7 +122,11 @@ function splitRecord(raw) {
 
 const signRecord = (identity, label, body) => encode(body, identity.sign(label, body));
 
-/** Verifies hybrid signatures. */
+/**
+ * Verifies hybrid signatures and receives encrypted messages. The fingerprint
+ * covers both parts: otherwise somebody could pair a known signing key with an
+ * encryption key of their own and read along.
+ */
 export class PublicKey {
   #ed;
   constructor(raw) {
@@ -124,10 +142,13 @@ export class PublicKey {
     if (
       signature.length !== SIGNATURE_SIZE ||
       !edVerify(null, m, this.#ed, signature.subarray(0, 64)) ||
-      !ml_dsa65.verify(signature.subarray(64), m, this.bytes.subarray(32))
+      !ml_dsa65.verify(signature.subarray(64), m, this.bytes.subarray(32, SIGN_KEY_SIZE))
     ) {
       fail("bad signature");
     }
+  }
+  encapsulate() {
+    return xwing.encapsulate(this.bytes.subarray(SIGN_KEY_SIZE));
   }
 }
 
@@ -150,8 +171,9 @@ export class Identity {
     this.#mldsa = pq.secretKey;
     this.#box = xwing.keygen(derive("fleet/2 x-wing"));
     const ed = createPublicKey(this.#ed).export({ format: "jwk" }).x;
-    this.publicKey = new PublicKey(Buffer.concat([Buffer.from(ed, "base64url"), pq.publicKey]));
-    this.boxKey = Buffer.from(this.#box.publicKey);
+    this.publicKey = new PublicKey(
+      Buffer.concat([Buffer.from(ed, "base64url"), pq.publicKey, this.#box.publicKey]),
+    );
   }
   get fingerprint() {
     return this.publicKey.fingerprint;
@@ -199,16 +221,19 @@ function checkCertificate(cert) {
   const device = cert.role === "device";
   if (!device && cert.role !== "operator" && cert.role !== "enrol") fail(`unknown role "${cert.role}"`);
   if (cert.role === "operator" && !cert.expires) fail("an operator certificate needs an end");
-  if (cert.boxKey.length !== (device ? BOX_KEY_SIZE : 0)) fail("wrong encryption key in certificate");
-  if (device !== (cert.deviceId !== "") || Buffer.byteLength(cert.deviceId) > 128) {
+  if (cert.expires && cert.expires <= cert.issuedAt) fail("certificate ends before it starts");
+  if (cert.role === "operator" && cert.expires - cert.issuedAt > MAX_OPERATOR_LIFE_MS) {
+    fail("operator certificate lasts too long");
+  }
+  if (!isText(cert.deviceId) || device !== (cert.deviceId !== "") || cert.deviceId.length > 128) {
     fail("wrong device id in certificate");
   }
   return cert;
 }
 
-function issue(issuer, { role, key, boxKey = EMPTY, deviceId = "", issuedAt, expires = 0 }) {
-  checkCertificate({ role, boxKey, deviceId, expires });
-  const body = encode(role, issuer.fingerprint, key.bytes, boxKey, deviceId, issuedAt, expires);
+function issue(issuer, { role, key, deviceId = "", issuedAt, expires = 0 }) {
+  checkCertificate({ role, deviceId, issuedAt: clock(issuedAt), expires });
+  const body = encode(role, issuer.fingerprint, key.bytes, deviceId, issuedAt, expires);
   return signRecord(issuer, CERTIFICATE, body);
 }
 
@@ -221,7 +246,7 @@ export const issueEnrol = (root, key, issuedAt, expires = 0) =>
   issue(root, { role: "enrol", key, issuedAt, expires });
 
 export const issueDevice = (enrol, device, deviceId, issuedAt) =>
-  issue(enrol, { role: "device", key: device.publicKey, boxKey: device.boxKey, deviceId, issuedAt });
+  issue(enrol, { role: "device", key: device.publicKey, deviceId, issuedAt });
 
 export function issueRevocations(root, seq, fingerprints) {
   if (!(seq >= 1) || fingerprints.length > MAX_REVOCATIONS) fail("bad revocation list");
@@ -243,15 +268,15 @@ export class Root {
   }
 
   #verify(raw, issuer, role, now) {
+    clock(now);
     const [body, signature] = splitRecord(raw);
     issuer.verify(CERTIFICATE, body, signature);
     const reader = new Reader(body);
     const cert = {
-      role: reader.string(),
+      role: reader.text(),
       issuer: reader.bytes(FINGERPRINT_SIZE),
       key: new PublicKey(reader.bytes()),
-      boxKey: reader.bytes(),
-      deviceId: reader.string(),
+      deviceId: reader.text(),
       issuedAt: reader.int(),
       expires: reader.int(),
     };
@@ -360,6 +385,7 @@ const commandInfo = (fingerprint) => labelled(COMMAND, fingerprint);
  */
 export function sealCommand(operator, operatorCert, rootFingerprint, device, command) {
   if (device.role !== "device") fail("commands go to devices only");
+  if (!isText(command.type)) fail("bad command type");
   const id = sized(command.id, 16, "message id");
   const body = encode(
     sized(rootFingerprint, FINGERPRINT_SIZE, "fingerprint"),
@@ -374,7 +400,7 @@ export function sealCommand(operator, operatorCert, rootFingerprint, device, com
     command.payload,
   );
   const plain = encode(operatorCert, signRecord(operator, COMMAND, body));
-  const { cipherText, sharedSecret } = xwing.encapsulate(device.boxKey);
+  const { cipherText, sharedSecret } = device.key.encapsulate();
   const keys = schedule(sharedSecret, commandInfo(device.key.fingerprint));
   return {
     sealed: Buffer.concat([Buffer.of(VERSION), cipherText, gcmSeal(keys.key, keys.nonce, plain)]),
@@ -388,6 +414,7 @@ export function sealCommand(operator, operatorCert, rootFingerprint, device, com
  * seen before, compare revocationSeq, and apply the local permission.
  */
 export function openCommand(device, deviceId, root, sealed, now = Date.now()) {
+  clock(now);
   if (sealed.length < 1 + ENCAPSULATED_SIZE || sealed[0] !== VERSION) fail("malformed record");
   const sharedSecret = device.decapsulate(sealed.subarray(1, 1 + ENCAPSULATED_SIZE));
   const keys = schedule(sharedSecret, commandInfo(device.fingerprint));
@@ -399,7 +426,7 @@ export function openCommand(device, deviceId, root, sealed, now = Date.now()) {
   const reader = new Reader(body);
   const mine =
     same(reader.bytes(), root.key.fingerprint) &&
-    reader.string() === deviceId &&
+    reader.text() === deviceId &&
     same(reader.bytes(), device.fingerprint) &&
     same(reader.bytes(), operator.key.fingerprint);
   if (!mine) fail("command is addressed to someone else");
@@ -408,7 +435,7 @@ export function openCommand(device, deviceId, root, sealed, now = Date.now()) {
     issuedAt: reader.int(),
     expires: reader.int(),
     revocationSeq: reader.int(),
-    type: reader.string(),
+    type: reader.text(),
     payload: reader.bytes(),
     operator,
   };
@@ -422,11 +449,7 @@ export function openCommand(device, deviceId, root, sealed, now = Date.now()) {
   return { command, reply: new Reply(keys.replyKey, command.id, device.fingerprint) };
 }
 
-/**
- * Encrypts results for the sender of one command. `index` counts parts from
- * zero and `final` marks the last, so the hub cannot reorder or cut an answer
- * unnoticed.
- */
+/** Encrypts the answers to one command for its sender. */
 class Reply {
   #key;
   constructor(key, id, device) {
@@ -435,27 +458,56 @@ class Reply {
     this.device = device;
   }
 
-  seal(device, { index, final, payload }) {
+  /**
+   * Returns a function that seals the parts of one answer. Answering the same
+   * command again takes a new writer.
+   */
+  writer(device) {
     if (!same(device.fingerprint, this.device)) fail("another device's reply");
-    const body = encode(this.device, this.id, index, final ? 1 : 0, payload);
-    // A random nonce: a device may answer the same command again after a restart.
-    const nonce = randomBytes(12);
-    return Buffer.concat([Buffer.of(VERSION), nonce, gcmSeal(this.#key, nonce, signRecord(device, RESULT, body))]);
+    const answer = newMessageId();
+    let next = 0;
+    let done = false;
+    return ({ final, payload }) => {
+      if (done) fail("the answer has ended");
+      const body = encode(this.device, this.id, answer, next, final ? 1 : 0, payload);
+      const signed = signRecord(device, RESULT, body);
+      next += 1;
+      done = Boolean(final);
+      // Random nonces: every answer to a command uses the same key.
+      const nonce = randomBytes(12);
+      return Buffer.concat([Buffer.of(VERSION), nonce, gcmSeal(this.#key, nonce, signed)]);
+    };
   }
 
-  open(devicePublicKey, sealed) {
-    if (sealed.length < 13 || sealed[0] !== VERSION) fail("malformed record");
-    const [body, signature] = splitRecord(gcmOpen(this.#key, sealed.subarray(1, 13), sealed.subarray(13)));
-    devicePublicKey.verify(RESULT, body, signature);
-    const reader = new Reader(body);
-    const mine =
-      same(devicePublicKey.fingerprint, this.device) &&
-      same(reader.bytes(), this.device) &&
-      same(reader.bytes(), this.id);
-    if (!mine) fail("result belongs to another command");
-    const result = { index: reader.int(), final: reader.int(), payload: reader.bytes() };
-    reader.end();
-    if (result.final > 1) fail("malformed record");
-    return { ...result, final: result.final === 1 };
+  /**
+   * Returns a function that opens the parts of one answer in order, so the hub
+   * cannot reorder them or mix two answers. The answer is complete only once a
+   * part with `final` was returned. A refused part changes nothing.
+   */
+  reader(devicePublicKey) {
+    if (!same(devicePublicKey.fingerprint, this.device)) fail("another device's reply");
+    let answer;
+    let next = 0;
+    let done = false;
+    return (sealed) => {
+      if (sealed.length < 13 || sealed[0] !== VERSION) fail("malformed record");
+      const [body, signature] = splitRecord(
+        gcmOpen(this.#key, sealed.subarray(1, 13), sealed.subarray(13)),
+      );
+      devicePublicKey.verify(RESULT, body, signature);
+      const reader = new Reader(body);
+      const [from, id, partOf] = [reader.bytes(), reader.bytes(), reader.bytes(16)];
+      const [index, final, payload] = [reader.int(), reader.int(), reader.bytes()];
+      reader.end();
+      if (!same(from, this.device) || !same(id, this.id) || final > 1) {
+        fail("result belongs to another command");
+      }
+      if (answer && !same(partOf, answer)) fail("result belongs to another answer");
+      if (done || index !== next) fail("result is out of order");
+      answer = partOf;
+      next += 1;
+      done = final === 1;
+      return { final: done, payload };
+    };
   }
 }

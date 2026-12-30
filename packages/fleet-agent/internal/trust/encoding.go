@@ -15,8 +15,8 @@ func (w *writer) bytes(b []byte) {
 	*w = binary.BigEndian.AppendUint32(*w, uint32(len(b)))
 	*w = append(*w, b...)
 }
-func (w *writer) string(s string) { w.bytes([]byte(s)) }
-func (w *writer) int(n int64)     { w.bytes(binary.BigEndian.AppendUint64(nil, uint64(n))) }
+func (w *writer) text(s string) { w.bytes([]byte(s)) }
+func (w *writer) int(n int64)   { w.bytes(binary.BigEndian.AppendUint64(nil, uint64(n))) }
 
 var errEncoding = errors.New("trust: malformed record")
 
@@ -41,7 +41,24 @@ func (r *reader) bytes() []byte {
 	return field
 }
 
-func (r *reader) string() string { return string(r.bytes()) }
+// text reads a name. Printable ASCII only, so that both implementations, and
+// people, see the same one.
+func (r *reader) text() string {
+	s := string(r.bytes())
+	if !isText(s) {
+		r.err = errEncoding
+	}
+	return s
+}
+
+func isText(s string) bool {
+	for i := range len(s) {
+		if s[i] <= ' ' || s[i] > '~' {
+			return false
+		}
+	}
+	return true
+}
 
 func (r *reader) fixed(out []byte) {
 	if b := r.bytes(); len(b) == len(out) {

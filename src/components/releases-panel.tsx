@@ -1,4 +1,4 @@
-import { Apple, Monitor, Server } from "lucide-react";
+import { Apple, Monitor, Server, Smartphone } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/lib/i18n/use-i18n";
 import type { MessageKey } from "@/lib/i18n/messages";
@@ -20,7 +20,8 @@ const BUILDS: {
   { id: "mac-intel-zip", os: "rel.macIntelZip", file: "FleetAgent-macos-amd64.zip", hint: "rel.macIntelZipHint", icon: Apple },
   { id: "linux", os: "rel.linux", file: "fleet-agent-linux-amd64.tar.gz", hint: "rel.linuxHint", icon: Server },
   { id: "linux-arm", os: "rel.linuxArm", file: "fleet-agent-linux-arm64.tar.gz", hint: "rel.linuxArmHint", icon: Server },
-  { id: "sum", os: "rel.checksums", file: "checksums-0.6.6.txt", hint: "rel.checksumsHint", icon: Server },
+  { id: "android", os: "rel.android", file: "FleetBridge-android.apk", hint: "rel.androidHint", icon: Smartphone },
+  { id: "sum", os: "rel.checksums", file: "checksums.txt", hint: "rel.checksumsHint", icon: Server },
 ];
 
 export function ReleasesPanel() {
@@ -64,6 +65,11 @@ export function ReleasesPanel() {
                     {t("rel.download")}
                   </a>
                 </Button>
+                {b.id === "android" && (
+                  <Button asChild variant="ghost">
+                    <a href="/help#android">{t("android.title")}</a>
+                  </Button>
+                )}
               </div>
             </article>
           );

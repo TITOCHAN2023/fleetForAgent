@@ -126,6 +126,10 @@
       .setup { display: grid; gap: 24px; }
       .setup-section { display: grid; gap: 12px; }
       .setup-section + .setup-section { border-top: 1px solid var(--border); padding-top: 24px; }
+      .android-steps { margin: 0; padding-left: 1.4em; display: grid; gap: 18px; }
+      .android-steps > li { min-width: 0; padding-left: 4px; }
+      .android-steps > li::marker { font-weight: 600; }
+      .android-value { max-height: 9.5em; overflow: auto; overflow-wrap: anywhere; }
       .setup-copy { min-width: 0; display: flex; flex-direction: column; }
       .setup-copy-head { min-width: 0; height: 40px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; }
       .setup-copy-head .subtle { min-width: 0; padding-top: 6px; line-height: 16px; }
@@ -237,7 +241,7 @@
           keysTitle: "四样东西，每台电脑都连得上。",
           k1t: "网站地址", k1s: "https://fleet.ginfo.cc",
           k2t: "Hub token", k2s: "在设置页生成，flt_ 开头",
-          k3t: "每台电脑装 Sandbox 插件", k3s: "Windows / Linux / macOS",
+          k3t: "每台电脑装 Sandbox 插件", k3s: "Windows / Linux / macOS / Android",
           k4t: "导入工具", k4s: "Cursor · Claude · MCP",
           localTitle: "个人自托管",
           localBody: "中枢可以部署在自己管理的服务器或内网。所有设备都能访问同一个中枢地址即可；环回地址只适合本机。",
@@ -307,6 +311,21 @@
           setAlias: "设置别名", editAlias: "修改别名", aliasTitle: "机器别名", aliasLabel: "别名",
           aliasPlaceholder: "例如：新加坡 128GB", aliasHint: "同一账号内需要唯一。支持中文和空格；留空保存等同于清除。",
           originalName: "原机器名", deviceId: "设备 ID", saveAlias: "保存", clearAlias: "清除", savingAlias: "正在保存…", aliasFailed: "保存别名失败",
+          androidTitle: "接入 Android 手机",
+          androidBody: "安装 Fleet Bridge，填中枢地址和机器 token 就能连上。需要 Android 11 以上的 64 位（arm64）手机，不需要 root，也不需要 Termux。",
+          androidDownload: "下载 APK", androidAll: "查看所有版本",
+          androidHub: "Hub URL（填进 App）",
+          androidToken: "机器 token（填进 App）",
+          androidNeedsToken: "先在上面生成机器 token。建议用手机浏览器打开本页，方便复制到 App。",
+          androidTokenHelp: "机器 token 在“设置 → 安装 Sandbox”里生成。建议用手机浏览器打开，方便复制到 App。",
+          android1: "安装 App", android1b: "用手机下载并打开 APK。系统提示时，允许浏览器安装未知应用。",
+          android2: "填写连接信息", android2b: "打开 Fleet Bridge，在 Built-in Fleet agent 里填 Hub URL、机器 token 和设备名。权限选 allow，再点 Save & Start Agent。allow 表示 AI 执行命令前不会再问你；手机上没有确认窗口，选 ask 时命令会一直等待。",
+          android3: "允许看屏幕和点击", android3b: "点 1. Open Accessibility Settings，开启 Fleet Bridge Control。只需要跑命令时可以跳过。",
+          android3c: "Android 13 以上如果提示“受限制的设置”：到系统设置的应用列表打开 Fleet Bridge，点右上角 ⋮，选“允许受限制的设置”，再回来开启。不同品牌的菜单名称可能不同。",
+          android4: "保持在线", android4b: "点 3. Battery Settings，把电池用量设为不受限制，否则系统可能在后台关掉它。2. Open Notification Access 用来读取通知，不需要就不用开。",
+          android5: "检查连接", android5b: "App 里显示 Hub: online，“机器”页出现这台手机，就完成了。",
+          androidStop: "通知栏的 Pause (OFF) 会停止看屏幕和点击，但命令仍可执行。要完全断开，请在 App 里点 Stop Agent。手机锁屏时，默认不能看屏幕或点击。",
+          androidUpdate: "更新时，下载新版 APK 直接安装即可，设置会保留。",
           relTitle: "安装本机 Sandbox 插件",
           relBody: "每台想加入舰队的电脑都要装。装好后只向这个网站出站连接。",
           win: "Windows", winArm: "Windows ARM64", macArm: "macOS Apple 芯片", macArmZip: "macOS Apple 芯片 zip", macIntel: "macOS Intel", macIntelZip: "macOS Intel zip", linux: "Linux amd64", linuxArm: "Linux ARM64", checksums: "Checksums",
@@ -326,7 +345,7 @@
           keysTitle: "Four values. Then every machine is reachable.",
           k1t: "Domain URL", k1s: "https://fleet.ginfo.cc",
           k2t: "Hub token", k2s: "flt_… from Settings",
-          k3t: "Sandbox plugin on each PC", k3s: "Windows / Linux / macOS",
+          k3t: "Sandbox plugin on each PC", k3s: "Windows / Linux / macOS / Android",
           k4t: "Import the tool", k4s: "Cursor · Claude · MCP",
           localTitle: "Self-host for personal use",
           localBody: "Run the hub on your own server or LAN. Every endpoint needs access to the same hub URL; loopback is for one computer.",
@@ -396,6 +415,21 @@
           setAlias: "Set alias", editAlias: "Edit alias", aliasTitle: "Machine alias", aliasLabel: "Alias",
           aliasPlaceholder: "For example: Singapore 128GB", aliasHint: "Must be unique in this account. Spaces are allowed; saving an empty value clears it.",
           originalName: "Original name", deviceId: "Device ID", saveAlias: "Save", clearAlias: "Clear", savingAlias: "Saving…", aliasFailed: "Could not save alias",
+          androidTitle: "Connect an Android phone",
+          androidBody: "Install Fleet Bridge, enter the hub address and a machine token, and the phone connects. Needs a 64-bit (arm64) phone on Android 11 or later. No root and no Termux.",
+          androidDownload: "Download APK", androidAll: "All versions",
+          androidHub: "Hub URL (enter it in the app)",
+          androidToken: "Machine token (enter it in the app)",
+          androidNeedsToken: "Create a machine token above first. Opening this page in the phone's browser makes it easy to copy into the app.",
+          androidTokenHelp: "Create a machine token under Settings → Install Sandbox. Opening it in the phone's browser makes it easy to copy into the app.",
+          android1: "Install the app", android1b: "Download the APK on the phone and open it. When asked, allow your browser to install unknown apps.",
+          android2: "Enter the connection details", android2b: "Open Fleet Bridge. Under Built-in Fleet agent, enter the Hub URL, the machine token and a device name. Choose allow, then tap Save & Start Agent. With allow, AI runs commands without asking you first. The phone has no approval prompt, so with ask a command just keeps waiting.",
+          android3: "Allow screen reading and taps", android3b: "Tap 1. Open Accessibility Settings and turn on Fleet Bridge Control. Skip this if you only need to run commands.",
+          android3c: "If Android 13 or later says “Restricted setting”: open Fleet Bridge in the system's app list, tap ⋮ in the top corner, choose Allow restricted settings, then try again. Menu names vary by brand.",
+          android4: "Keep it online", android4b: "Tap 3. Battery Settings and set battery use to Unrestricted, or the system may stop the app in the background. 2. Open Notification Access lets AI read notifications; leave it off if you do not need that.",
+          android5: "Check the connection", android5b: "You are done when the app shows Hub: online and the phone appears under Machines.",
+          androidStop: "Pause (OFF) in the notification stops screen reading and taps, but commands can still run. To disconnect completely, tap Stop Agent in the app. By default the screen cannot be read or tapped while the phone is locked.",
+          androidUpdate: "To update, download the new APK and install it over the old one. Your settings are kept.",
           relTitle: "Install the machine-side Sandbox plugin",
           relBody: "Install on every machine you want in the fleet. It only dials out to this site.",
           win: "Windows", winArm: "Windows ARM64", macArm: "macOS Apple silicon", macArmZip: "macOS Apple silicon zip", macIntel: "macOS Intel", macIntelZip: "macOS Intel zip", linux: "Linux amd64", linuxArm: "Linux ARM64", checksums: "Checksums",
@@ -403,6 +437,7 @@
         },
       };
       const GH = "https://github.com/TITOCHAN2023/fleetForAgent/releases/latest/download";
+      const ANDROID_APK = "FleetBridge-android.apk";
       const state = {
         locale: localStorage.getItem("fleet-locale") === "zh" ? "zh" : "en",
         themePref: localStorage.getItem("fleet-theme") || "system",
@@ -615,7 +650,8 @@
         if (route === "downloads") { state.tab = "settings"; state.setupPanel = "desktop"; }
         else if (route === "settings" || route.startsWith("settings/")) {
           state.tab = "settings";
-          const panel = route.split("/")[1] || "mcp";
+          const [, panel = "mcp", os] = route.split("/");
+          if (["posix", "windows", "android"].includes(os)) state.installOS = os;
           state.setupPanel = ["mcp", "install", "credentials", "desktop"].includes(panel) ? panel : "mcp";
         } else state.tab = "fleet";
       }
@@ -814,6 +850,7 @@
             <article class="node"><div class="k">Windows</div><p style="margin:6px 0 0;font-weight:500">amd64</p></article>
             <article class="node"><div class="k">Linux</div><p style="margin:6px 0 0;font-weight:500">amd64 / arm64</p></article>
             <article class="node"><div class="k">macOS</div><p style="margin:6px 0 0;font-weight:500">arm64 / amd64</p></article>
+            <article class="node"><div class="k">Android</div><p style="margin:6px 0 0;font-weight:500">arm64</p></article>
           </div>
         </div>`;
       }
@@ -893,12 +930,28 @@
             ${panel === "all" ? `<div class="grid-3">${copyBlock(t("mcpStdioConfig"), mcpStdio)}${copyBlock(t("mcpHttpConfig"), mcpHttp)}${copyBlock(t("mcpSseConfig"), mcpSse)}</div>` : `<div class="fleet-protocols" aria-label="MCP">${[["http", "Streamable HTTP"], ["sse", "SSE"], ["stdio", "stdio · npx"]].map(([id, name]) => `<button type="button" data-protocol="${id}" aria-pressed="${state.mcpTransport === id}">${name}</button>`).join("")}</div>${state.mcpTransport === "sse" ? copyBlock(t("mcpSseConfig"), mcpSse) : state.mcpTransport === "stdio" ? copyBlock(t("mcpStdioConfig"), mcpStdio) : copyBlock(t("mcpHttpConfig"), mcpHttp)}`}
           </section>`}
           ${panel === "mcp" ? "" : `${machineTokenForm()}<section class="setup-section">
-            <div><h3>${t("quickTitle")}</h3><p class="muted" style="margin:6px 0 0">${t("quickBody")}</p></div>
-            ${panel === "all" ? `<div class="grid-2">${copyBlock(t("posixInstall"), posix)}${copyBlock(t("windowsInstall"), windows)}</div>` : `<div class="fleet-protocols">${[["posix", "macOS / Linux / WSL"], ["windows", "Windows PowerShell"]].map(([id, name]) => `<button type="button" data-install-os="${id}" aria-pressed="${state.installOS === id}">${name}</button>`).join("")}</div>${state.installOS === "windows" ? copyBlock(t("windowsInstall"), windows) : copyBlock(t("posixInstall"), posix)}`}
+            ${panel === "all" ? "" : `<div class="fleet-protocols">${[["posix", "macOS / Linux / WSL"], ["windows", "Windows PowerShell"], ["android", "Android"]].map(([id, name]) => `<button type="button" data-install-os="${id}" aria-pressed="${state.installOS === id}">${name}</button>`).join("")}</div>`}
+            ${panel !== "all" && state.installOS === "android" ? androidGuide(base, machineToken) : `<div><h3>${t("quickTitle")}</h3><p class="muted" style="margin:6px 0 0">${t("quickBody")}</p></div>
+            ${panel === "all" ? `<div class="grid-2">${copyBlock(t("posixInstall"), posix)}${copyBlock(t("windowsInstall"), windows)}</div>` : state.installOS === "windows" ? copyBlock(t("windowsInstall"), windows) : copyBlock(t("posixInstall"), posix)}
             <p class="warn" style="margin:0">${t(machineToken ? "shellHistory" : "machineNeedsToken")}</p>
-            <p class="muted" style="margin:0">${t("desktopHint")} <a class="nav-link" style="text-decoration:underline;text-underline-offset:4px" href="https://github.com/TITOCHAN2023/fleetForAgent/releases/latest" target="_blank" rel="noreferrer">${t("desktopLink")}</a></p>
+            <p class="muted" style="margin:0">${t("desktopHint")} <a class="nav-link" style="text-decoration:underline;text-underline-offset:4px" href="https://github.com/TITOCHAN2023/fleetForAgent/releases/latest" target="_blank" rel="noreferrer">${t("desktopLink")}</a></p>`}
           </section>`}
         </div>`;
+      }
+      /** Android steps. machineToken is undefined on the Help page, where none can be created. */
+      function androidGuide(base, machineToken) {
+        const copyRow = (name, value) => `<div><div class="subtle">${name}</div><div class="row" style="margin-top:6px"><code class="box android-value">${esc(value)}</code><button class="btn" type="button" data-copy="${esc(value)}">${t("copy")}</button></div></div>`;
+        const token = machineToken ? copyRow(t("androidToken"), machineToken)
+          : `<p class="warn" style="margin:0">${t(machineToken === undefined ? "androidTokenHelp" : "androidNeedsToken")}</p>`;
+        const extra = {
+          android1: `<div class="row" style="margin-top:10px"><a class="btn primary" href="${GH}/${ANDROID_APK}">${t("androidDownload")}</a><a class="btn" href="https://github.com/TITOCHAN2023/fleetForAgent/releases" target="_blank" rel="noreferrer">${t("androidAll")}</a></div>`,
+          android2: `<div style="margin-top:10px;display:grid;gap:12px">${copyRow(t("androidHub"), base)}${token}</div>`,
+          android3: `<p class="muted" style="margin:8px 0 0">${t("android3c")}</p>`,
+        };
+        return `<div><h3>${t("androidTitle")}</h3><p class="muted" style="margin:6px 0 0">${t("androidBody")}</p></div>
+          <ol class="android-steps">${["android1", "android2", "android3", "android4", "android5"].map((step) => `<li><strong>${t(step)}</strong><p class="muted" style="margin:4px 0 0">${t(step + "b")}</p>${extra[step] || ""}</li>`).join("")}</ol>
+          <p class="muted" style="margin:0">${t("androidStop")}</p>
+          <p class="muted" style="margin:0">${t("androidUpdate")}</p>`;
       }
       function machineTokenForm() {
         const form = state.machineForm;
@@ -1059,6 +1112,7 @@
             <h2>${t("s2")}</h2>
             <p class="muted">${t("s2b")}</p>
             <p class="muted"><a class="nav-link" href="${GH.replace("/download","")}">GitHub Releases</a></p>
+            <section class="card setup-section" id="android" style="margin-top:20px;scroll-margin-top:96px">${androidGuide(origin)}</section>
             <h2>${t("s3")}</h2>
             <p class="muted">${t("s3b")}</p>
             <pre>FLEET_URL=${origin}
@@ -1131,6 +1185,7 @@ npx -y https://fleet.ginfo.cc/fleet-tool.tgz</pre>
           [t("macIntelZip"), "FleetAgent-macos-amd64.zip"],
           [t("linux"), "fleet-agent-linux-amd64.tar.gz"],
           [t("linuxArm"), "fleet-agent-linux-arm64.tar.gz"],
+          ["Android", ANDROID_APK],
           [t("checksums"), "checksums.txt"],
         ];
         return `<section class="card">

@@ -238,6 +238,39 @@ test("tokenless Settings configs stay copyable and omit every token field", () =
   assert.doesNotMatch(setup("https://fleet.ginfo.cc", "flt_1.demo", "mcp"), /flt_1\.machine/);
 });
 
+test("Android guide carries the hub address and only ever the machine token", () => {
+  const start = html.indexOf("function copyBlock");
+  const end = html.indexOf("function promptView", start);
+  const state = {
+    meta: { hasToken: true }, computers: [], machineTokens: [], machineSecret: "", installOS: "android",
+    machineForm: { label: "", days: "0", replace: "" },
+  };
+  const { setup, guide } = new Function("state", `
+    const GH = "https://github.example/latest/download", ANDROID_APK = "FleetBridge-android.apk";
+    function esc(s) { return String(s); }
+    function t(k) { return k; }
+    ${html.slice(start, end)}
+    return { setup: readySetup, guide: androidGuide };
+  `)(state);
+
+  const before = setup("https://hub.example/", "flt_1.main", "install");
+  assert.match(before, /data-copy="https:\/\/hub\.example"/);
+  assert.match(before, /latest\/download\/FleetBridge-android\.apk/);
+  assert.match(before, /androidNeedsToken/);
+  assert.doesNotMatch(before, /install\.sh|install\.ps1|quickBody/, "shell installers do not apply to a phone");
+
+  state.machineSecret = "flt_1.machine";
+  const ready = setup("https://hub.example", "flt_1.main", "install");
+  assert.match(ready, /data-copy="flt_1\.machine"/);
+  assert.doesNotMatch(ready, /flt_1\.main|androidNeedsToken/);
+
+  // Help is public: it points to where a token is made and never shows one.
+  const help = guide("https://hub.example");
+  assert.match(help, /androidTokenHelp/);
+  assert.doesNotMatch(help, /flt_1/);
+  assert.match(html.slice(html.indexOf("function helpView("), html.indexOf("function helpInner(")), /androidGuide\(origin\)/);
+});
+
 test("landing pairs Help with Google and Docs with X", () => {
   const homeView = html.slice(html.indexOf("function homeView()"), html.indexOf("function pickBlog"));
   assert.match(html, /class="login-actions"/);

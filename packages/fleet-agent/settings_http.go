@@ -40,6 +40,12 @@ func secureSettingsHandler(next http.Handler) http.Handler {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
+		// Plugins report activity with their own per-plugin token.
+		if r.URL.Path != "/api/plugin-activity" && !settingsAuthorized(r) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="fleet-settings"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
 
 		switch {
 		case r.URL.Path == "/api/storage" || r.URL.Path == "/api/state" || r.URL.Path == "/api/activity" || r.URL.Path == "/api/activity/export" || r.URL.Path == "/api/plugins" || r.URL.Path == "/api/plugins/result":

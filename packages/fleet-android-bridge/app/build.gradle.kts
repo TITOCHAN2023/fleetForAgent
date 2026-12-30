@@ -54,7 +54,25 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+
+    // The built-in agent (libfleet.so) is exec'd, not loaded: it must exist
+    // as a file in nativeLibraryDir, so native libs are extracted on install.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
 }
+
+// Cross-compile the Go agent into src/main/jniLibs before each build. Without
+// a Go toolchain the step is skipped and the app ships without the built-in
+// agent (Termux still works).
+val buildFleetAgentLib by tasks.registering(Exec::class) {
+    workingDir = rootProject.projectDir
+    commandLine("sh", "build-agent-lib.sh")
+    isIgnoreExitValue = false
+}
+tasks.named("preBuild") { dependsOn(buildFleetAgentLib) }
 
 dependencies {
     implementation("com.google.firebase:firebase-messaging:24.1.0")

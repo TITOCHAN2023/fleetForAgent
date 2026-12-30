@@ -22,7 +22,7 @@ class FleetMessagingService : FirebaseMessagingService() {
         val type = message.data["type"].orEmpty()
         if (type.isNotEmpty() && type != "fleet_wake") return
         FleetKeepAliveService.ensureRunning(this)
-        wakeLocalAgent()
+        wakeLocalAgent(this)
     }
 
     companion object {
@@ -61,7 +61,7 @@ class FleetMessagingService : FirebaseMessagingService() {
             }
         }
 
-        fun wakeLocalAgent(): Boolean {
+        fun wakeLocalAgent(ctx: Context): Boolean {
             for (attempt in 0 until 2) {
                 try {
                     val url = URL("http://127.0.0.1:${BridgeConfig.AGENT_WAKE_PORT}/api/wake")
@@ -71,6 +71,11 @@ class FleetMessagingService : FirebaseMessagingService() {
                         readTimeout = 2500
                         doOutput = true
                         setRequestProperty("Content-Type", "application/json")
+                    }
+                    // The built-in agent's settings API wants its Bearer token
+                    // (sent only when that agent is the one on this port).
+                    if (AgentConfig.enabled(ctx)) {
+                        conn.setRequestProperty("Authorization", "Bearer " + AgentConfig.settingsToken(ctx))
                     }
                     conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
                     val code = conn.responseCode

@@ -104,3 +104,31 @@ jobs:
           CGO_ENABLED: "1"
           FLEET_OPERATION_LAB: "1"
         run: go test -race -count=3 -run 'Test(Operation|ReadOperation|RunAdmission|DispatchAdmits|PluginReply|RTCFallback|Retention|CompletedRetention|AutoUpdate)' . ./internal/pane
+
+  android-apk:
+    name: FleetBridge APK with the built-in agent
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: "1.25.0"
+          cache-dependency-path: packages/fleet-agent/go.sum
+
+      - name: Install Android platform and build tools
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+
+      - name: Build APK (zero-Gradle builder)
+        working-directory: packages/fleet-android-bridge
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
+        run: ./build-apk.sh "$RUNNER_TEMP/FleetBridge.apk"
+
+      - name: APK carries the agent as an extractable native library
+        run: |
+          unzip -l "$RUNNER_TEMP/FleetBridge.apk" | grep -q 'lib/arm64-v8a/libfleet.so'
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump xmltree --file AndroidManifest.xml "$RUNNER_TEMP/FleetBridge.apk" | grep -q 'extractNativeLibs(0x010104ea)=true'

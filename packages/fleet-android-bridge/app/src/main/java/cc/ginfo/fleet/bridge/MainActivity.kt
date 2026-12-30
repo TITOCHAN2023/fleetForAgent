@@ -11,9 +11,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.app.AlertDialog
+import android.text.InputType
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -23,6 +27,11 @@ class MainActivity : Activity() {
     private lateinit var statusView: TextView
     private lateinit var pauseButton: Button
     private lateinit var blocklistEdit: EditText
+    private lateinit var agentStatusView: TextView
+    private lateinit var hubEdit: EditText
+    private lateinit var tokenEdit: EditText
+    private lateinit var nameEdit: EditText
+    private lateinit var permitGroup: RadioGroup
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,6 +65,7 @@ class MainActivity : Activity() {
             }
         }
         root.addView(pauseButton)
+        addAgentSection(root)
 
         root.addView(
             Button(this).apply {
@@ -151,6 +161,119 @@ class MainActivity : Activity() {
             append("• Guard: ${if (paused) "PAUSED (blocked)" else "ACTIVE"}\n")
         }
         pauseButton.text = if (paused) "Resume Remote Control" else "Pause Remote Control (Emergency OFF)"
+        refreshAgentStatus()
+    }
+
+    /**
+     * The built-in Fleet agent: hub address, hub token and device name are
+     * all it needs; no Termux. The token is never shown again once saved.
+     */
+    private fun addAgentSection(root: LinearLayout) {
+        root.addView(
+            TextView(this).apply {
+                text = "\nBuilt-in Fleet agent · 內建 Fleet agent"
+                textSize = 17f
+            },
+        )
+        agentStatusView = TextView(this).apply { textSize = 13f }
+        root.addView(agentStatusView)
+        hubEdit = EditText(this).apply {
+            hint = "Hub URL, e.g. https://fleet.example.com"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setText(AgentConfig.hub(this@MainActivity))
+            isSingleLine = true
+        }
+        root.addView(hubEdit)
+        tokenEdit = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSingleLine = true
+        }
+        root.addView(tokenEdit)
+        nameEdit = EditText(this).apply {
+            hint = "Device name (default: ${Build.MODEL})"
+            setText(AgentConfig.name(this@MainActivity))
+            isSingleLine = true
+        }
+        root.addView(nameEdit)
+        root.addView(TextView(this).apply { text = "Permit (allow: run without asking; this phone has no prompt to answer):"; textSize = 13f })
+        permitGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        for ((i, p) in AgentConfig.PERMITS.withIndex()) {
+            permitGroup.addView(RadioButton(this).apply { id = 1000 + i; text = p })
+        }
+        permitGroup.check(1000 + AgentConfig.PERMITS.indexOf(AgentConfig.permit(this)))
+        root.addView(permitGroup)
+
+        root.addView(
+            Button(this).apply {
+                text = "Save & Start Agent"
+                setOnClickListener { saveAgent(enable = true) }
+            },
+        )
+        root.addView(
+            Button(this).apply {
+                text = "Stop Agent"
+                setOnClickListener { saveAgent(enable = false) }
+            },
+        )
+        root.addView(
+            Button(this).apply {
+                text = "Show Agent Log"
+                setOnClickListener {
+                    val tail = AgentProcess.logTail(this@MainActivity).ifEmpty { "(no log yet)" }
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("agent.log")
+                        .setMessage(tail)
+                        .setPositiveButton(android.R.string.ok, null)
+                        .show()
+                }
+            },
+        )
+    }
+
+    private fun saveAgent(enable: Boolean) {
+        val hub = hubEdit.text.toString().trim()
+        val token = tokenEdit.text.toString().trim()
+        if (enable) {
+            if (AgentProcess.binary(this) == null) {
+                Toast.makeText(this, "This build has no built-in agent (libfleet.so)", Toast.LENGTH_LONG).show()
+                return
+            }
+            if (hub.isEmpty() || (token.isEmpty() && !AgentConfig.hasToken(this))) {
+                Toast.makeText(this, "Enter the hub URL and token", Toast.LENGTH_SHORT).show()
+                return
+            }
+        }
+        val permit = AgentConfig.PERMITS.getOrElse(permitGroup.checkedRadioButtonId - 1000) { "allow" }
+        AgentConfig.save(this, hub, token, nameEdit.text.toString(), permit, enable)
+        tokenEdit.setText("")
+        FleetKeepAliveService.restartAgent(this)
+        Toast.makeText(this, if (enable) "Agent starting…" else "Agent stopped", Toast.LENGTH_SHORT).show()
+        statusView.postDelayed({ refreshStatus() }, 1500)
+    }
+
+    private fun refreshAgentStatus() {
+        tokenEdit.hint = if (AgentConfig.hasToken(this)) "Hub token (saved; leave blank to keep)" else "Hub token (flt_…)"
+        val ctx = applicationContext
+        Thread {
+            val line = when {
+                AgentProcess.binary(ctx) == null -> "• Not in this build (no libfleet.so): use Termux instead"
+                !AgentConfig.enabled(ctx) -> "• Stopped"
+                !AgentConfig.configured(ctx) -> "• Needs hub URL and token"
+                else -> {
+                    val st = AgentProcess.api(ctx, "/api/state")
+                    when {
+                        st != null -> buildString {
+                            append("• Hub: ${st.optString("conn")}")
+                            st.optString("error").takeIf { it.isNotEmpty() }?.let { append(" ($it)") }
+                            append("\n• Version: ${st.optString("agentVer")} · permit ${st.optString("permit")}")
+                        }
+                        AgentProcess.running() -> "• Starting…"
+                        else -> "• Not running${AgentProcess.lastExit.takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()}"
+                    }
+                }
+            }
+            runOnUiThread { agentStatusView.text = line }
+        }.start()
     }
 
     private fun copyText(label: String, text: String) {

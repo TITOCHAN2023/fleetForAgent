@@ -25,7 +25,9 @@ func loopbackUIDAllowed(uid int) bool {
 func loopbackPeerAllowed(c net.Conn) bool {
 	uid, ok := loopbackPeerUID(c)
 	if !ok {
-		return !loopbackOwnerEnforced
+		// No answer (an Android app cannot read /proc/net/tcp): with a
+		// settings token, the HTTP layer authenticates every request instead.
+		return !loopbackOwnerEnforced || settingsToken() != ""
 	}
 	return loopbackUIDAllowed(uid)
 }
@@ -69,7 +71,7 @@ func ownerCheckedDial(ctx context.Context, network, addr string) (net.Conn, erro
 func settingsClient(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: &http.Transport{Proxy: nil, DialContext: ownerCheckedDial, DisableKeepAlives: true},
+		Transport: settingsAuthTransport{&http.Transport{Proxy: nil, DialContext: ownerCheckedDial, DisableKeepAlives: true}},
 	}
 }
 

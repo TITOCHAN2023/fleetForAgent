@@ -4,3 +4,4 @@ app/build/
 dist/
 local.properties
 app/google-services.json
+app/src/main/jniLibs/

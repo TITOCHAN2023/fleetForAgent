@@ -335,6 +335,17 @@ func (a *Agent) recoverAfterFailedHandoff(reason string) {
 }
 
 func (a *Agent) requestRestart() error {
+	if embeddedMode() {
+		// The app supervises this process and starts a fresh one when it
+		// exits; a detached successor would escape that supervision.
+		a.save()
+		a.mu.Lock()
+		a.log("info", "restart: exiting for the FleetBridge app to restart the agent")
+		a.disconnectLocked("restart")
+		a.mu.Unlock()
+		tray.RequestQuit()
+		return nil
+	}
 	exe, err := liveBinaryPath()
 	if err != nil {
 		return err

@@ -755,6 +755,9 @@ func startUpdate(a *Agent, req updateRequest) error {
 }
 
 func applyUpdate(a *Agent, req updateRequest) error {
+	if embeddedMode() {
+		return fmt.Errorf("%s", embeddedUpdateMsg)
+	}
 	setUpdateStatus(func(s *updateInfo) {
 		s.Phase = "checking"
 		s.Error = ""

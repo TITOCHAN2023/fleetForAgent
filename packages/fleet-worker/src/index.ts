@@ -424,6 +424,11 @@ function updateAdvert(env: Env) {
 
 const HUB_WAIT_MAX_MS = 30_000;
 const RTC_SIGNAL_TTL_MS = 60_000;
+/**
+ * How long a request waits for a phone woken by push. The push itself lives for
+ * 30 s; with the 30 s result wait on top, callers still answer within 60 s.
+ */
+const WAKE_WAIT_MS = 25_000;
 const RTC_SDP_MAX_BYTES = 128 << 10;
 export const DEVICE_WS_TEXT_MAX_BYTES = 16 << 20;
 type PeerDeliveryState = { id: string; at: number; state: "pending" | "acked" };
@@ -3802,7 +3807,7 @@ export class DeviceDO implements DurableObject {
     });
   }
 
-  private async ensureDeviceSocket(timeoutMs = 10_000): Promise<WebSocket | null> {
+  private async ensureDeviceSocket(timeoutMs = WAKE_WAIT_MS): Promise<WebSocket | null> {
     const open = this.getOpenSocket();
     if (open) return open;
     if (!this.env.FCM_SERVICE_ACCOUNT_JSON) return null;

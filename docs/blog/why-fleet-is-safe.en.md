@@ -65,7 +65,7 @@ When a device first connects, Fleet assigns it to the account that presented a v
 
 Fleet checks the account-to-device relationship again when listing devices or sending an operation. The stored device record is one check, and the current live connection is another. A missed check in one place does not give a message a path through the other.
 
-The hosted Worker has no deployment-wide credential that bypasses this ownership check. Its optional ops allowlist changes only who may view the limited operations console; it adds no machine-control authority.
+These checks protect one account from another. They do not protect a device from whoever operates the hub. The hub is inside the trust boundary. It stores each account's signing key, and a device does not check whether the user personally signed an instruction. Someone who can change the running hub or its database could send instructions to devices set to automatic execution. The operations page offers no machine controls, but that is a missing feature, not a technical barrier.
 
 The device directory and control interface do not return device IPs. A user sees enough information to choose a computer, including its name, operating system, online status, and Agent version. Like any website, Fleet may still produce ordinary web access logs. That is separate from publishing controlled-computer IPs through the device interface.
 
@@ -112,7 +112,7 @@ flowchart TD
 
 ## The limits users should know
 
-Automatic execution is full authorization. It hands the computer to the operator holding the current Hub token. Approval mode is a better fit when somebody can respond at the machine, while Off is appropriate when remote work is temporarily unnecessary.
+Automatic execution is full authorization. It hands the computer to the operator holding the current Hub token, and it also means trusting whoever runs the hub. For a computer where you do not want to extend that trust, use approval mode or Off, or host your own hub. Approval mode is a better fit when somebody can respond at the machine, while Off is appropriate when remote work is temporarily unnecessary.
 
 Turning execution off rejects new commands and terminal input, and it stops desktop control. The Agent remains online, so the screen of an existing terminal job may still be readable. Turn the Agent itself off when all access must stop.
 

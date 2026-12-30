@@ -216,18 +216,20 @@ jobs:
     steps:
       # Android only updates an app when the signing key stays the same, so a
       # throwaway key must never reach a release. Without the key the Agent
-      # release goes out as before, just without an APK.
-      - name: Look for the signing key
+      # release goes out as before, just without an APK. The same holds for the
+      # Firebase config: an APK without it can never sleep and drains the phone.
+      - name: Look for the signing key and the Firebase config
         id: key
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          GOOGLE_SERVICES: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ]; then
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$GOOGLE_SERVICES" ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::ANDROID_KEYSTORE_BASE64 or ANDROID_KEYSTORE_PASS is not set: this release has no Android APK"
+            echo "::warning::ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASS or ANDROID_GOOGLE_SERVICES_JSON is not set: this release has no Android APK"
           fi
 
       - name: Check out the exact tag
@@ -247,16 +249,26 @@ jobs:
         if: steps.key.outputs.present == 'true'
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null
 
+      - name: Set up Gradle
+        if: steps.key.outputs.present == 'true'
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: "8.9"
+          cache-disabled: true
+
       - name: Build and sign the APK
         if: steps.key.outputs.present == 'true'
         env:
           JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          GOOGLE_SERVICES: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
         run: |
           export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/fleet-android.p12"
           trap 'rm -f "$ANDROID_KEYSTORE_PATH"' EXIT
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+          export GOOGLE_SERVICES_JSON="$RUNNER_TEMP/google-services.json"
+          printf '%s' "$GOOGLE_SERVICES" > "$GOOGLE_SERVICES_JSON"
           bash scripts/package-android.sh "${GITHUB_REF_NAME#v}" public/dl
 
       - name: Upload the APK for publication

@@ -132,3 +132,35 @@ jobs:
         run: |
           unzip -l "$RUNNER_TEMP/FleetBridge.apk" | grep -q 'lib/arm64-v8a/libfleet.so'
           "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump xmltree --file AndroidManifest.xml "$RUNNER_TEMP/FleetBridge.apk" | grep -q 'extractNativeLibs(0x010104ea)=true'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: "8.9"
+          cache-disabled: true
+
+      - name: Release packaging with a throwaway key and Firebase config
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
+          ANDROID_KEYSTORE_PASS: throwaway
+        run: |
+          export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/throwaway.p12"
+          "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$ANDROID_KEYSTORE_PATH" -storetype PKCS12 \
+            -storepass "$ANDROID_KEYSTORE_PASS" -alias fleetbridge -keyalg RSA -keysize 2048 -validity 1 -dname CN=CI
+          export GOOGLE_SERVICES_JSON="$RUNNER_TEMP/google-services.json"
+          cat > "$GOOGLE_SERVICES_JSON" <<'JSON'
+          {"project_info":{"project_number":"123456789012","project_id":"fleet-ci","storage_bucket":"fleet-ci.appspot.com"},
+           "client":[{"client_info":{"mobilesdk_app_id":"1:123456789012:android:0123456789abcdef012345",
+             "android_client_info":{"package_name":"cc.ginfo.fleet.bridge"}},
+             "api_key":[{"current_key":"not-a-real-key"}]}],
+           "configuration_version":"1"}
+          JSON
+          bash scripts/package-android.sh 0.6.99 "$RUNNER_TEMP/release"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          apk="$RUNNER_TEMP/release/FleetBridge-android.apk"
+          "$tools/apksigner" verify --min-sdk-version 30 "$apk"
+          "$tools/aapt2" dump badging "$apk" | grep "versionCode='699' versionName='0.6.99'"
+          "$tools/aapt2" dump xmltree --file AndroidManifest.xml "$apk" > "$RUNNER_TEMP/manifest"
+          grep -q 'com.google.firebase.MESSAGING_EVENT' "$RUNNER_TEMP/manifest"
+          grep -q 'extractNativeLibs(0x010104ea)=true' "$RUNNER_TEMP/manifest"
+          ls -l "$apk"

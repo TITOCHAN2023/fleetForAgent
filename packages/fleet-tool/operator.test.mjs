@@ -1059,8 +1059,8 @@ test("applyCliDevFlag sets FLEET_DEV and strips --dev", () => {
   assert.equal(isFleetDev({}), false);
 });
 
-test("MCP version is 0.6.3 and one-shot CLI control has a stable private scope", () => {
-  assert.equal(FLEET_VERSION, "0.6.3");
+test("MCP version is 0.7.0 and one-shot CLI control has a stable private scope", () => {
+  assert.equal(FLEET_VERSION, "0.7.0");
   assert.equal(CLI_CONTROL_FINGERPRINT, "fleet-cli-v1");
 });
 

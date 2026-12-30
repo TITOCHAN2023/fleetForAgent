@@ -7,7 +7,7 @@ import { createFileTransferPeerConfig } from "./file-transfer-contract.mjs";
  * Never create implicit hub_sessions, ~/.fleet or workspace state here.
  */
 
-export const FLEET_VERSION = "0.6.3";
+export const FLEET_VERSION = "0.7.0";
 export const CLI_CONTROL_FINGERPRINT = "fleet-cli-v1";
 
 export function createCliRpc(rawRpc) {

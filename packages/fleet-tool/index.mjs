@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 /**
- * Operator tool. Same two values as the agent: website origin + hub token.
+ * Operator tool. With keys from `init` or `join`, commands are signed here and
+ * the hub cannot read or make them. FLEET_TOKEN is for machines that still use
+ * the old hub token.
  *
+ *   FLEET_URL=https://your.app node index.mjs init
  *   FLEET_URL=https://your.app FLEET_TOKEN=flt_1... node index.mjs list
  *   FLEET_URL=... FLEET_TOKEN=... node index.mjs run <device_id> 'uname -a'
  *   node index.mjs --dev list
@@ -34,6 +37,8 @@ import { createPortForwarder } from "./port-forward.mjs";
 import { McpStdioCallManager } from "./mcp-protocol.mjs";
 import { openRecovery } from "./recovery.mjs";
 import { createRoomTools } from "./room-client.mjs";
+import { KeyStore } from "./keystore.mjs";
+import { createSignedClient } from "./signed-client.mjs";
 import {
   highSecAuthorization,
   verifyFleetStatement,
@@ -65,7 +70,7 @@ function loadAgentConfigFallback(path) {
     if (hub && (process.env.FLEET_URL == null || process.env.FLEET_URL === "")) {
       process.env.FLEET_URL = hub.includes("://") ? hub : `https://${hub}`;
     }
-    if (tok && (process.env.FLEET_TOKEN == null || process.env.FLEET_TOKEN === "")) {
+    if (tok && !tok.startsWith("flt_2m.") && (process.env.FLEET_TOKEN == null || process.env.FLEET_TOKEN === "")) {
       process.env.FLEET_TOKEN = tok;
     }
   } catch {
@@ -77,6 +82,7 @@ loadDotEnv(join(homedir(), ".fleet", "mcp.env"));
 loadAgentConfigFallback(join(process.env.FLEET_HOME || join(homedir(), ".fleet-agent"), "config.json"));
 
 const url = (process.env.FLEET_URL || "").replace(/\/$/, "");
+const keys = new KeyStore();
 const token = process.env.FLEET_TOKEN || "";
 const argv = applyCliDevFlag(process.argv.slice(2), process.env);
 // Checkpoints belong to stdio MCP, not an unrelated CLI invocation that
@@ -84,6 +90,10 @@ const argv = applyCliDevFlag(process.argv.slice(2), process.env);
 const recovery = argv.length === 0 ? openRecovery(process.env.FLEET_SESSION_PATH, { url, token }) : null;
 const operatorFingerprint = recovery?.fingerprint || newOperatorFingerprint();
 process.once("exit", () => recovery?.close());
+
+const signed = keys.exists && url ? createSignedClient({ store: keys, url }) : null;
+const ready = Boolean(url && (token || signed));
+const SETUP = "Need FLEET_URL, and keys from `fleet-tool init` or a FLEET_TOKEN (env or ~/.fleet/mcp.env)";
 
 async function hubHeaders({ signal, fingerprint = operatorFingerprint } = {}) {
   signal?.throwIfAborted?.();
@@ -97,8 +107,9 @@ async function hubHeaders({ signal, fingerprint = operatorFingerprint } = {}) {
 }
 
 async function rawHubRpc(path, body, { timed = false, signal, fingerprint = operatorFingerprint } = {}) {
-  if (!url || !token) {
-    throw new Error("Need FLEET_URL and FLEET_TOKEN (env or ~/.fleet/mcp.env)");
+  if (!url) throw new Error(SETUP);
+  if (!token) {
+    throw new Error("this machine, or this feature, still uses the old hub token, and FLEET_TOKEN is not set. To move a machine to your own key, give it a token from `fleet-tool token`.");
   }
   const payload = body ?? {};
   signal?.throwIfAborted?.();
@@ -129,7 +140,14 @@ async function rawHubRpc(path, body, { timed = false, signal, fingerprint = oper
   return json;
 }
 
-const cliRpc = createCliRpc(rawHubRpc);
+/** A machine with a key of its own never gets an unsigned command, whatever the hub says. */
+async function signedFirst(path, body, options, fallback) {
+  const done = await signed?.tryRpc(path, body, { fingerprint: operatorFingerprint, ...options });
+  return done?.handled ? done.value : fallback();
+}
+
+const cliRpc = createCliRpc((path, body, options) =>
+  signedFirst(path, body, options, () => rawHubRpc(path, body, options)));
 
 const rtcManager = createRtcManager({
   hubPost: (path, body, options) => rawHubRpc(path, body, { timed: false, ...options }),
@@ -152,19 +170,17 @@ const fileTransferManager = createFileTransferManager({
 
 async function hubRpc(path, body, { timed = false, signal } = {}) {
   signal?.throwIfAborted?.();
-  const direct = await rtcManager.tryRpc(path, body, { signal });
-  if (direct.handled) {
-    return wrapTransportRpc(direct.value, isDeviceTransportPath(path) ? direct.transport || "rtc" : null);
-  }
-  const relayed = await rawHubRpc(path, body, { timed, signal });
-  return wrapTransportRpc(relayed, isDeviceTransportPath(path) ? "ws" : null);
+  return signedFirst(path, body, { signal }, async () => {
+    const direct = await rtcManager.tryRpc(path, body, { signal });
+    if (direct.handled) {
+      return wrapTransportRpc(direct.value, isDeviceTransportPath(path) ? direct.transport || "rtc" : null);
+    }
+    const relayed = await rawHubRpc(path, body, { timed, signal });
+    return wrapTransportRpc(relayed, isDeviceTransportPath(path) ? "ws" : null);
+  });
 }
 
 if (argv.length) {
-  if (!url || !token) {
-    console.error("Need FLEET_URL and FLEET_TOKEN (env or ~/.fleet/mcp.env)");
-    process.exit(1);
-  }
   void cli(argv).catch((err) => {
     console.error(err instanceof Error ? err.message : err);
     process.exit(1);
@@ -175,6 +191,12 @@ if (argv.length) {
 
 async function cli(args) {
   const [cmd, a, ...rest] = args;
+  const { KEY_COMMANDS, KEY_HELP, runKeyCommand } = await import("./keys-cli.mjs");
+  if (KEY_COMMANDS.includes(cmd)) {
+    await runKeyCommand(cmd, args.slice(1), { store: keys, url, token });
+    return;
+  }
+  if (!ready && cmd !== "help") throw new Error(SETUP);
   if (cmd === "list") {
     console.log(JSON.stringify(await cliRpc("/v1/list_computers", {}), null, 2));
     return;
@@ -244,7 +266,7 @@ async function cli(args) {
     await runPortForwardCLI({ deviceId: a, remotePort, localPort });
     return;
   }
-  throw new Error("commands: list | run | result | screen | send-file | receive-file | transfer-file | transfer-status | transfer-cancel | forward-port");
+  throw new Error(`commands: list | run | result | screen | send-file | receive-file | transfer-file | transfer-status | transfer-cancel | forward-port\nkeys:\n  ${KEY_HELP}`);
 }
 
 async function runPortForwardCLI(input) {
@@ -306,7 +328,10 @@ function mcp() {
     state: recovery?.state,
     saveState: recovery?.save,
   });
-  const rooms = createRoomTools({ url, token });
+  // Rooms still rest on the old hub token. Without one, there is nothing to offer.
+  const rooms = token
+    ? createRoomTools({ url, token })
+    : { tools: [], hasTool: () => false, initialize() {}, async shutdown() {} };
   const calls = new McpStdioCallManager({
     shutdown: async () => {
       await Promise.allSettled([fileTransferManager.shutdown(), rtcManager.shutdown(), rooms.shutdown()]);

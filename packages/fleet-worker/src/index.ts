@@ -114,6 +114,8 @@ import {
   readPeerSessionControlText,
   type PeerSessionRecord,
 } from "./peer-session";
+import { SEALED_MAX_CHARS, SealedRelay } from "./sealed-relay.mjs";
+import { TrustAccounts, TrustError, parseSignedKid, signedKid, type Ticket } from "./trust-accounts";
 import { isSourcePath, isTrustPath, publicSource, sourceHeaders, trustPage } from "./source.mjs";
 import {
   audMismatch,
@@ -550,12 +552,27 @@ type WsAttachment = {
 /** "device" keys may connect a machine and nothing else. */
 type TokenRole = "owner" | "device";
 
-type Actor = { id: string; email?: string; kid?: string; role?: TokenRole; banned?: boolean };
+type Actor = {
+  id: string;
+  email?: string;
+  kid?: string;
+  role?: TokenRole;
+  banned?: boolean;
+  /** Set for a machine that logged in with its own key. */
+  deviceId?: string;
+};
 
 type TokenKey = { kid: string; pub?: string; priv: string; tokenHash: string };
 
 type Principal =
-  | { ok: true; user: UserRow; role: TokenRole; key: TokenKey; token?: DeviceTokenRow }
+  | {
+      ok: true;
+      user: UserRow;
+      role: TokenRole;
+      /** Missing for user-held keys: the hub has no secret of theirs. */
+      key?: TokenKey;
+      token?: DeviceTokenRow;
+    }
   | KeyRefusal;
 
 type KeyRefusal = { ok: false; status: number; error: string };
@@ -759,6 +776,10 @@ export default {
       return handleDeviceTokens(request, env, fleet);
     }
 
+    if (url.pathname.startsWith("/v1/trust/") || url.pathname.startsWith("/v1/sealed")) {
+      return handleSigned(request, env, fleet);
+    }
+
     if (url.pathname === "/v1/ops/overview" && request.method === "GET") {
       return dispatchOps(request, env, fleet, "/v1/ops/overview");
     }
@@ -775,6 +796,9 @@ export default {
       }
       const deviceId = deviceIdFrom(request);
       if (!validDeviceId(deviceId)) return json({ error: "valid x-device-id required" }, 400);
+      if (signedKid(actor.kid) && actor.deviceId !== deviceId) {
+        return json({ error: "the certificate names another device id" }, 403);
+      }
       const rowRes = await fleet.fetch(
         new Request(`https://fleet/device?id=${encodeURIComponent(deviceId)}`),
       );
@@ -825,7 +849,8 @@ export default {
       return serveOfficialPluginArtifact(request);
     }
 
-    const resolved = await resolveActor(request, fleet);
+    const signedRead = SIGNED_OPERATOR_PATHS.includes(url.pathname);
+    const resolved = await resolveActor(request, fleet, { allowSigned: signedRead });
     if (!resolved.actor) return deny(resolved);
     const response = await handleAuthorizedOperatorRequest(request, env, fleet, resolved.actor);
     return response ?? json({ error: "not found" }, 404);
@@ -878,7 +903,109 @@ async function handleDeviceTokens(
   return json({ error: "method not allowed" }, 405);
 }
 
+/** Catalog reads that say nothing to a machine. Commands go through /v1/sealed. */
+const SIGNED_OPERATOR_PATHS = [
+  "/v1/list_computers",
+  "/v1/set_computer_alias",
+  "/v1/get_computer",
+  "/v1/select_computer",
+  "/v1/heartbeat",
+];
+
+/** Keys, certificates and sealed messages. The hub can read none of the latter. */
+async function handleSigned(
+  request: Request,
+  env: Env,
+  fleet: DurableObjectStub,
+): Promise<Response> {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const inner = async (body: unknown) =>
+    fleet.fetch(
+      new Request(`https://fleet${path.slice(3)}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    );
+  let body: Record<string, unknown> = Object.fromEntries(url.searchParams);
+
+  // Open to strangers. What they send proves itself, and what they get is public.
+  const open =
+    (request.method === "GET" && path === "/v1/trust/cert") ||
+    (request.method === "POST" && (path === "/v1/trust/login" || path === "/v1/trust/request"));
+  // The account decides which root key it shows. Nothing obeys this link.
+  const linking = path === "/v1/trust/root" && request.method === "POST";
+  const resolved = open ? null : await resolveActor(request, fleet, { allowSigned: !linking });
+  if (resolved && !resolved.actor) return deny(resolved);
+  const actor = resolved?.actor;
+  if (!open && !linking && !signedKid(actor?.kid)) {
+    return json({ error: "this needs an operator key; run fleet-tool init" }, 403);
+  }
+  if (request.method === "POST") {
+    try {
+      const limit = path === "/v1/sealed" ? SEALED_MAX_CHARS + 1024 : 256 << 10;
+      const value: unknown = JSON.parse(await readBoundedText(request, limit));
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw new SyntaxError();
+      body = value as Record<string, unknown>;
+    } catch (error) {
+      if (error instanceof BodyLimitError) return json({ error: error.message }, error.status);
+      return json({ error: "invalid json" }, 400);
+    }
+  } else if (request.method !== "GET" || path === "/v1/trust/login") {
+    return json({ error: "method not allowed" }, 405);
+  }
+
+  if (path === "/v1/sealed" || path === "/v1/sealed_parts") {
+    const device = await resolveOwnedDevice(fleet, actor!, String(body.device_id ?? ""));
+    if (!device) return json({ error: "not found" }, 404);
+    if (!signedKid(device.kid)) {
+      return json({ error: "this machine has no key of its own yet", code: "NOT_SIGNED" }, 409);
+    }
+    const stub = env.DEVICE.get(env.DEVICE.idFromName(device.id));
+    return stub.fetch(
+      new Request(`https://device${path.slice(3)}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...body, operator: parseSignedKid(actor!.kid!).key }),
+        signal: request.signal,
+      }),
+    );
+  }
+  return inner({ body, user_id: actor?.id, kid: actor?.kid });
+}
+
+class SignedOnlyError extends Error {}
+
+/** For routes that hand a machine a command in the clear. */
+async function resolveCommandDevice(
+  fleet: DurableObjectStub,
+  actor: Actor,
+  reference: string,
+): Promise<DeviceRow | null> {
+  const device = await resolveOwnedDevice(fleet, actor, reference);
+  if (signedKid(device?.kid)) throw new SignedOnlyError();
+  return device;
+}
+
 async function handleAuthorizedOperatorRequest(
+  ...args: Parameters<typeof dispatchOperatorRequest>
+): Promise<Response | null> {
+  try {
+    return await dispatchOperatorRequest(...args);
+  } catch (error) {
+    if (!(error instanceof SignedOnlyError)) throw error;
+    return json(
+      {
+        error: "this machine runs only commands signed with your own key; use fleet-tool with that key",
+        code: "SIGNED_ONLY",
+      },
+      409,
+    );
+  }
+}
+
+async function dispatchOperatorRequest(
   request: Request,
   env: Env,
   fleet: DurableObjectStub,
@@ -922,7 +1049,7 @@ async function handleAuthorizedOperatorRequest(
     const body = (await request.json().catch(() => ({}))) as { device_id?: string };
     if (!actor.kid) return json({ error: "RTC requires a per-account hub token" }, 401);
     if (!body.device_id) return json({ error: "device_id required" }, 400);
-    const device = await resolveOwnedDevice(fleet, actor, body.device_id);
+    const device = await resolveCommandDevice(fleet, actor, body.device_id);
     if (!device) return json({ error: "not found" }, 404);
     if (!device.online || !normalizeCaps(device.caps).includes("rtc_v1")) {
       return json({
@@ -944,7 +1071,7 @@ async function handleAuthorizedOperatorRequest(
     if (!body.device_id || !validRtcSid(body.sid) || !validRtcSdp(body.offer)) {
       return json({ error: "valid device_id, sid, and offer required" }, 400);
     }
-    const device = await resolveOwnedDevice(fleet, actor, body.device_id);
+    const device = await resolveCommandDevice(fleet, actor, body.device_id);
     if (!device) return json({ error: "not found" }, 404);
     const stub = env.DEVICE.get(env.DEVICE.idFromName(device.id));
     return stub.fetch(
@@ -969,7 +1096,7 @@ async function handleAuthorizedOperatorRequest(
     if (!actor.kid) return json({ error: "RTC requires a per-account hub token" }, 401);
     if (!body.device_id || !validRtcSid(body.sid))
       return json({ error: "device_id and sid required" }, 400);
-    const device = await resolveOwnedDevice(fleet, actor, body.device_id);
+    const device = await resolveCommandDevice(fleet, actor, body.device_id);
     if (!device) return json({ error: "not found" }, 404);
     const stub = env.DEVICE.get(env.DEVICE.idFromName(device.id));
     return stub.fetch(
@@ -991,7 +1118,7 @@ async function handleAuthorizedOperatorRequest(
     if (!actor.kid) return json({ error: "RTC requires a per-account hub token" }, 401);
     if (!body.device_id || !validRtcSid(body.sid))
       return json({ error: "device_id and sid required" }, 400);
-    const device = await resolveOwnedDevice(fleet, actor, body.device_id);
+    const device = await resolveCommandDevice(fleet, actor, body.device_id);
     if (!device) return json({ error: "not found" }, 404);
     const stub = env.DEVICE.get(env.DEVICE.idFromName(device.id));
     return stub.fetch(
@@ -1017,7 +1144,7 @@ async function handleAuthorizedOperatorRequest(
     if (!body.device_id || !validRtcCorr(String(body.corr ?? "")) || body.type !== "desktop") {
       return json({ error: "valid device_id, corr, and type required" }, 400);
     }
-    const device = await resolveOwnedDevice(fleet, actor, body.device_id);
+    const device = await resolveCommandDevice(fleet, actor, body.device_id);
     if (!device) return json({ error: "not found" }, 404);
     const stub = env.DEVICE.get(env.DEVICE.idFromName(device.id));
     const q = new URLSearchParams({ corr: body.corr!, type: body.type });
@@ -1059,13 +1186,18 @@ async function handleAuthorizedOperatorRequest(
     const device = await resolveOwnedDevice(fleet, actor, body.device_id);
     if (!device) return json({ error: "not found" }, 404);
     const stub = env.DEVICE.get(env.DEVICE.idFromName(device.id));
-    return stub.fetch(
+    // Asking whether a machine is there must not wake it: one that expects
+    // signed commands counts that as an empty wake-up.
+    const signed = signedKid(device.kid);
+    const beat = await stub.fetch(
       new Request("https://device/heartbeat", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ device_id: device.id, wait_ms: body.wait_ms }),
+        body: JSON.stringify({ device_id: device.id, wait_ms: body.wait_ms, wake: !signed }),
       }),
     );
+    const asleep = signed && beat.status === 409 && device.online;
+    return asleep ? json({ ...computerPublic(device), sleeping: true }) : beat;
   }
 
   if (
@@ -1075,7 +1207,7 @@ async function handleAuthorizedOperatorRequest(
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const reference = String(body.device_id ?? "");
     if (!reference) return json({ error: "device_id required" }, 400);
-    const device = await resolveOwnedDevice(fleet, actor, reference);
+    const device = await resolveCommandDevice(fleet, actor, reference);
     if (!device) return json({ error: "not found" }, 404);
     const plan = desktopPlan(url.pathname, body);
     const gap = desktopCapGap(device, plan.type);
@@ -1096,7 +1228,7 @@ async function handleAuthorizedOperatorRequest(
     const operation = String(body.operation ?? "");
     const pluginId = String(body.plugin_id ?? "");
     if (!reference || !operation) return json({ error: "device_id and operation required" }, 400);
-    const device = await resolveOwnedDevice(fleet, actor, reference);
+    const device = await resolveCommandDevice(fleet, actor, reference);
     if (!device) return json({ error: "not found" }, 404);
     if (!normalizeCaps(device.caps).includes("plugins")) {
       return json(
@@ -1149,7 +1281,7 @@ async function handleAuthorizedOperatorRequest(
   if (url.pathname === "/v1/plugin_result" && request.method === "POST") {
     const body = (await request.json().catch(() => ({}))) as { device_id?: string; corr?: string };
     if (!body.device_id || !body.corr) return json({ error: "device_id and corr required" }, 400);
-    const device = await resolveOwnedDevice(fleet, actor, body.device_id);
+    const device = await resolveCommandDevice(fleet, actor, body.device_id);
     if (!device) return json({ error: "not found" }, 404);
     const stub = env.DEVICE.get(env.DEVICE.idFromName(device.id));
     return stub.fetch(
@@ -1175,7 +1307,7 @@ async function handleAuthorizedOperatorRequest(
     };
     if (!body.device_id || !body.command)
       return json({ error: "device_id and command required" }, 400);
-    const device = await resolveOwnedDevice(fleet, actor, body.device_id);
+    const device = await resolveCommandDevice(fleet, actor, body.device_id);
     if (!device) return json({ error: "not found" }, 404);
     const stub = env.DEVICE.get(env.DEVICE.idFromName(device.id));
     const fp = fingerprintFromHeaders(request.headers);
@@ -1198,7 +1330,7 @@ async function handleAuthorizedOperatorRequest(
     if (!body.device_id || (body.keys == null && body.key == null)) {
       return json({ error: "device_id and keys or key required" }, 400);
     }
-    const device = await resolveOwnedDevice(fleet, actor, body.device_id);
+    const device = await resolveCommandDevice(fleet, actor, body.device_id);
     if (!device) return json({ error: "not found" }, 404);
     const stub = env.DEVICE.get(env.DEVICE.idFromName(device.id));
     const fp = fingerprintFromHeaders(request.headers);
@@ -1214,7 +1346,7 @@ async function handleAuthorizedOperatorRequest(
   if (url.pathname === "/v1/read_screen" && request.method === "POST") {
     const body = (await request.json()) as { device_id?: string; corr?: string };
     if (!body.device_id) return json({ error: "device_id required" }, 400);
-    const device = await resolveOwnedDevice(fleet, actor, body.device_id);
+    const device = await resolveCommandDevice(fleet, actor, body.device_id);
     if (!device) return json({ error: "not found" }, 404);
     const stub = env.DEVICE.get(env.DEVICE.idFromName(device.id));
     const q = body.corr ? `?corr=${encodeURIComponent(body.corr)}` : "";
@@ -1226,7 +1358,7 @@ async function handleAuthorizedOperatorRequest(
   if (url.pathname === "/v1/list_panes" && request.method === "POST") {
     const body = (await request.json()) as { device_id?: string };
     if (!body.device_id) return json({ error: "device_id required" }, 400);
-    const device = await resolveOwnedDevice(fleet, actor, body.device_id);
+    const device = await resolveCommandDevice(fleet, actor, body.device_id);
     if (!device) return json({ error: "not found" }, 404);
     const stub = env.DEVICE.get(env.DEVICE.idFromName(device.id));
     return stub.fetch(new Request("https://device/panes", { method: "POST" }));
@@ -1235,7 +1367,7 @@ async function handleAuthorizedOperatorRequest(
   if (url.pathname === "/v1/get_result" && request.method === "POST") {
     const body = (await request.json()) as { device_id?: string; corr?: string; wait_ms?: number; request_id?: string };
     if (!body.device_id) return json({ error: "device_id required" }, 400);
-    const device = await resolveOwnedDevice(fleet, actor, body.device_id);
+    const device = await resolveCommandDevice(fleet, actor, body.device_id);
     if (!device) return json({ error: "not found" }, 404);
     const stub = env.DEVICE.get(env.DEVICE.idFromName(device.id));
     const q = new URLSearchParams();
@@ -1321,7 +1453,7 @@ async function handlePeerSessionOperatorRequest(
         prepared.push({ ...endpoint, name: "Fleet Tool" });
         continue;
       }
-      const row = await resolveOwnedDevice(fleet, actor, String(endpoint.id));
+      const row = await resolveCommandDevice(fleet, actor, String(endpoint.id));
       if (!row) return json({ error: "not found" }, 404);
       if (!row.online) return json({ error: "device offline", code: "OFFLINE" }, 409);
       const advertised = normalizeCaps(row.caps);
@@ -1674,6 +1806,13 @@ export class FleetDO implements DurableObject {
     if (url.pathname === "/challenge" && request.method === "GET") {
       return this.challenge(url.searchParams.get("kid") ?? "", url.searchParams.get("aud") ?? "");
     }
+    if (url.pathname.startsWith("/trust/") && request.method === "POST") {
+      return this.trustRequest(url.pathname.slice("/trust/".length), await request.json());
+    }
+    if (url.pathname === "/resolve-ticket" && request.method === "POST") {
+      const body = (await request.json()) as { ticket?: string };
+      return this.resolveTicket(body.ticket);
+    }
     if (url.pathname === "/resolve-wrap" && request.method === "POST") {
       const body = (await request.json()) as { kid?: string; wrap?: string };
       return this.resolveWrap(body.kid ?? "", body.wrap ?? "");
@@ -1822,6 +1961,105 @@ export class FleetDO implements DurableObject {
     await this.ctx.storage.setAlarm(next);
   }
 
+  private trust(): TrustAccounts {
+    const storage = this.ctx.storage;
+    return new TrustAccounts(
+      storage,
+      {
+        get: (key) =>
+          getExpiring(storage, FLEET_EXPIRY_NAMESPACE, key, (_value, now) => now + 60_000),
+        put: (key, value, at) => putExpiring(storage, FLEET_EXPIRY_NAMESPACE, key, value, at),
+      },
+      configuredOrigin(this.env),
+    );
+  }
+
+  private async trustRequest(action: string, value: unknown): Promise<Response> {
+    const { body, user_id = "", kid = "" } = value as {
+      body: Record<string, unknown>;
+      user_id?: string;
+      kid?: string;
+    };
+    const trust = this.trust();
+    try {
+      if (action === "cert") return json(await trust.certificate(body.root, body.key));
+      if (action === "request") {
+        await trust.requestJoin(body);
+        return json({ ok: true });
+      }
+      if (action === "login") {
+        const { userId, ...reply } = await trust.login(body);
+        const banned = rejectIfBanned(await this.userById(userId));
+        return banned ? json({ error: banned.error }, banned.status) : json(reply);
+      }
+      if (action === "root") {
+        return await this.withUserMutationLock(user_id, async () =>
+          json(await trust.link(user_id, body)),
+        );
+      }
+      // Everything below was called with an operator key of this root.
+      const { root } = parseSignedKid(kid);
+      if (!root) return json({ error: "operator key required" }, 403);
+      if (action === "certs") {
+        await trust.addCertificates(root, body.certs);
+        return json({ ok: true });
+      }
+      if (action === "requests") return json({ requests: await trust.joinRequests(root) });
+      if (action === "device") {
+        const row = await resolveCatalogDevice<DeviceRow>(
+          this.ctx.storage,
+          user_id,
+          String(body.device_id ?? ""),
+        );
+        if (!row) return json({ error: "not found" }, 404);
+        if (!signedKid(row.kid)) return json({ id: row.id, signed: false });
+        return json({ id: row.id, signed: true, ...(await trust.device(row.kid)) });
+      }
+      if (action === "revocations") {
+        return await this.withUserMutationLock(user_id, () => this.revokeKeys(user_id, root, body));
+      }
+    } catch (error) {
+      if (error instanceof TrustError) return json({ error: error.message }, error.status);
+      throw error;
+    }
+    return json({ error: "not found" }, 404);
+  }
+
+  /** Stores the list, disconnects what it revokes, and tells everybody else. */
+  private async revokeKeys(
+    userId: string,
+    root: string,
+    body: Record<string, unknown>,
+  ): Promise<Response> {
+    const gone = await this.trust().revoke(root, body.revocations);
+    const failed: string[] = [];
+    for (const device of await listCatalogDevices<DeviceRow>(this.ctx.storage, userId)) {
+      if (!signedKid(device.kid) || !device.online) continue;
+      const { enrol, key } = parseSignedKid(device.kid);
+      const revoked = gone.has(enrol) || gone.has(key);
+      const response = await this.env.DEVICE.get(this.env.DEVICE.idFromName(device.id)).fetch(
+        new Request(`https://device/${revoked ? "kick" : "revocations"}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(
+            revoked ? { kid: device.kid, only: true } : { list: body.revocations },
+          ),
+        }),
+      );
+      if (!response.ok) failed.push(device.id);
+    }
+    return json({ ok: true, failed });
+  }
+
+  private async resolveTicket(ticket: unknown): Promise<Response> {
+    const row: Ticket | null = await this.trust().ticket(ticket);
+    const actor = row && (await this.principal(this.ctx.storage, row.kid));
+    if (!actor) return json({ error: "login expired" }, 401);
+    if (!actor.ok) return json({ error: actor.error }, actor.status);
+    const { user, role } = actor;
+    return json({ id: user.id, email: user.email, kid: row.kid, role, deviceId: row.deviceId });
+  }
+
   /** Who a key acts for, and whether it may control or only connect a machine. */
   private async principal(
     storage: DeviceCatalogAccess,
@@ -1829,6 +2067,16 @@ export class FleetDO implements DurableObject {
     userId?: string,
   ): Promise<Principal> {
     if (!kid) return KEY_REVOKED;
+    if (signedKid(kid)) {
+      const owner = await TrustAccounts.owner(storage as DurableObjectStorage, kid);
+      if (!owner || (userId && owner.userId !== userId)) return KEY_REVOKED;
+      const email = await storage.get<string>(`id:${owner.userId}`);
+      const user = email ? await storage.get<UserRow>(`u:${email}`) : undefined;
+      if (!user) return KEY_REVOKED;
+      const banned = rejectIfBanned(user);
+      if (banned) return { ok: false, ...banned };
+      return { ok: true, user, role: owner.role === "device" ? "device" : "owner" };
+    }
     let token: DeviceTokenRow | undefined;
     let id = userId || (await storage.get<string>(`kid:${kid}`));
     if (!id) {
@@ -1997,9 +2245,9 @@ export class FleetDO implements DurableObject {
       const actor = await this.principal(txn, kid, row.userId);
       if (!actor.ok) return actor;
       const { token } = actor;
-      if (token && !(await this.mayBindDevice(txn, row.id, token))) {
+      if (!(await this.mayBindDevice(txn, row.id, kid, row.userId!, token))) {
         // The agent keeps retrying, so write only what is new.
-        if (token.refusedDevice !== row.id) {
+        if (token && token.refusedDevice !== row.id) {
           await txn.put(deviceTokenKey(kid), { ...token, refusedDevice: row.id });
         }
         return { ok: false as const, status: 409, error: DEVICE_BOUND, code: DEVICE_BOUND_CODE };
@@ -2030,10 +2278,19 @@ export class FleetDO implements DurableObject {
   private async mayBindDevice(
     txn: DeviceCatalogAccess,
     deviceId: string,
-    token: DeviceTokenRow,
+    kid: string,
+    userId: string,
+    token?: DeviceTokenRow,
   ): Promise<boolean> {
     const prev = await txn.get<DeviceRow>(deviceCatalogKey(deviceId));
-    if (!prev || prev.kid === token.kid || token.replaceDevices.includes(deviceId)) return true;
+    if (!prev || prev.kid === kid) return true;
+    if (signedKid(prev.kid)) {
+      // The same machine may come back with another machine token. An old token
+      // or a second machine may not take the place of a living key.
+      const sameKey = signedKid(kid) && parseSignedKid(kid).key === parseSignedKid(prev.kid).key;
+      return sameKey || !(await this.principal(txn, prev.kid, userId)).ok;
+    }
+    if (!token || token.replaceDevices.includes(deviceId)) return true;
     if (!prev.kid) return false;
     return !(await this.principal(txn, prev.kid, token.userId)).ok;
   }
@@ -2242,6 +2499,7 @@ export class FleetDO implements DurableObject {
     const actor = await this.principal(this.ctx.storage, kid);
     if (!actor.ok) return refuseKey(actor);
     const { user, key } = actor;
+    if (!key) return refuseKey(KEY_REVOKED);
     const nonce = [...crypto.getRandomValues(new Uint8Array(32))]
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
@@ -2262,6 +2520,7 @@ export class FleetDO implements DurableObject {
     const actor = await this.principal(this.ctx.storage, kid);
     if (!actor.ok) return refuseKey(actor);
     const { user, key } = actor;
+    if (!key) return refuseKey(KEY_REVOKED);
     let opened: { sec: string; nonce: string };
     try {
       opened = await unwrapAuth({ privatePkcs8B64: key.priv, wrapB64: wrap });
@@ -2295,7 +2554,7 @@ export class FleetDO implements DurableObject {
     const hash = await hashHubToken(claims.sec);
     const actor = await this.principal(this.ctx.storage, claims.kid);
     if (!actor.ok) return refuseKey(actor);
-    if (actor.key.pub !== claims.pub || actor.key.tokenHash !== hash) {
+    if (actor.key?.pub !== claims.pub || actor.key?.tokenHash !== hash) {
       return highSecJson(HIGH_SEC_KEY_MISMATCH, 401);
     }
     // Bearer is the MCP transport, which is control access.
@@ -2307,6 +2566,12 @@ export class FleetDO implements DurableObject {
   }
 
   async validateMcp(userId: string, kid: string): Promise<Response> {
+    if (signedKid(kid)) {
+      const actor = await this.principal(this.ctx.storage, kid, userId);
+      if (!actor.ok) return json({ error: actor.error }, actor.status);
+      if (actor.role !== "owner") return json({ error: DEVICE_TOKEN_DENIED }, 403);
+      return json({ id: actor.user.id, email: actor.user.email });
+    }
     const user = userId ? await this.userById(userId) : null;
     const banned = rejectIfBanned(user);
     if (banned) return json({ error: banned.error }, banned.status);
@@ -2936,6 +3201,7 @@ export class DeviceDO implements DurableObject {
     read: (corr: string) => this.readStoredResult(corr),
     isDone: isHubResultDone,
   });
+  private sealed = new SealedRelay();
   private beatSeq = 0;
   private beatWaiters: Array<() => void> = [];
   private wakeWaiters = new Set<(ws: WebSocket) => void>();
@@ -3391,13 +3657,33 @@ export class DeviceDO implements DurableObject {
       return json(got);
     }
 
+    if (url.pathname === "/sealed" && request.method === "POST") {
+      const body = (await request.json()) as Record<string, unknown>;
+      return this.sealed.send(body, async (corr: string, box: string) => {
+        const ws = await this.ensureDeviceSocket();
+        return this.sendToActive(ws, JSON.stringify(envelope("sealed", { box }, corr)));
+      });
+    }
+
+    if (url.pathname === "/sealed_parts" && request.method === "POST") {
+      return this.sealed.collect((await request.json()) as Record<string, unknown>);
+    }
+
+    if (url.pathname === "/revocations" && request.method === "POST") {
+      const { list } = (await request.json()) as { list: string };
+      const ws = this.getOpenSocket();
+      if (ws) this.sendToActive(ws, JSON.stringify(envelope("revocations", { list })));
+      return json({ ok: true });
+    }
+
     if (url.pathname === "/heartbeat" && request.method === "POST") {
-      const ws = await this.ensureDeviceSocket();
-      if (!ws) return json({ error: "offline" }, 409);
       const body = (await request.json().catch(() => ({}))) as {
         device_id?: string;
         wait_ms?: number;
+        wake?: boolean;
       };
+      const ws = body.wake === false ? this.getOpenSocket() : await this.ensureDeviceSocket();
+      if (!ws) return json({ error: "offline" }, 409);
       const att = (ws.deserializeAttachment() ?? {}) as { deviceId?: string };
       const id = body.device_id || att.deviceId || "unknown";
       const waitMs = clampHeartbeatWaitMs(body.wait_ms);
@@ -3511,6 +3797,15 @@ export class DeviceDO implements DurableObject {
       this.safeSend(ws, JSON.stringify(envelope("sleep_ok", {}, parsed.id)));
       return;
     }
+
+    if (parsed.type === "sealed_part" || parsed.type === "sealed_error") {
+      this.sealed.receive(parsed.corr ?? "", parsed.type, parsed.body);
+      return;
+    }
+
+    // A machine with its own key says nothing else in the clear. Whatever
+    // claims otherwise must not reach storage as a result.
+    if (signedKid(att.kid) && parsed.type !== "ping" && parsed.type !== "heartbeat") return;
 
     if (parsed.type === "desktop") {
       const corr = parsed.corr ?? "";
@@ -3838,7 +4133,6 @@ export class DeviceDO implements DurableObject {
       const res = await sendFcmWake(
         this.env.FCM_SERVICE_ACCOUNT_JSON,
         wake.token,
-        wake.deviceId ?? "unknown",
       );
       if (res.unregistered) {
         await this.ctx.storage.delete("wake_push");
@@ -4505,9 +4799,30 @@ function fleetChallenge(fleet: DurableObjectStub, kid: string, aud: string) {
 async function resolveActor(
   request: Request,
   fleet: DurableObjectStub,
-  { allowDevice = false } = {},
+  { allowDevice = false, allowSigned = allowDevice } = {},
 ): Promise<Resolved> {
   const auth = parseAuthorization(request.headers.get("authorization"));
+  if (auth.kind === "ticket") {
+    if (!allowSigned) {
+      return { error: "this route does not take a login made with your own key", status: 403 };
+    }
+    const response = await fleet.fetch(
+      new Request("https://fleet/resolve-ticket", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ticket: auth.token }),
+      }),
+    );
+    const data = (await response.json()) as Actor & { error?: string };
+    if (!response.ok || !data.id) {
+      return { error: data.error || "login expired", status: response.status, code: "LOGIN_EXPIRED" };
+    }
+    // A machine's ticket opens its connection. An operator's opens the rest.
+    if ((data.role === "device") !== allowDevice) {
+      return { error: DEVICE_TOKEN_DENIED, status: 403, code: DEVICE_TOKEN_CODE };
+    }
+    return { actor: data };
+  }
   if (auth.kind === "oaep") {
     const wrapRes = await fleet.fetch(
       new Request("https://fleet/resolve-wrap", {

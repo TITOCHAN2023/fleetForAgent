@@ -20,6 +20,7 @@ export function bearerToken(header: string | null | undefined): string;
 export function parseAuthorization(header: string | null | undefined):
   | { kind: "none" }
   | { kind: "bearer"; token: string }
+  | { kind: "ticket"; token: string }
   | { kind: "oaep"; kid: string; wrap: string };
 export function fleetOaepValue(kid: string, wrap: string): string;
 export function challengeMessage(aud: string, kid: string, nonce: string): string;

@@ -48,6 +48,9 @@ test("a machine token is refused by every route except the ones a machine needs"
     "/v1/register",
     "/v1/login",
     "/v1/logout",
+    "/v1/trust/cert",
+    "/v1/trust/login",
+    "/v1/trust/request",
   ]);
   const calls: Array<[string, string]> = [];
   for (const path of paths) {

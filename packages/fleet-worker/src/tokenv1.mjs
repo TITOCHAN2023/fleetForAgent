@@ -101,6 +101,9 @@ export function parseAuthorization(header) {
     if (dot < 1 || dot === value.length - 1) return { kind: "none" };
     return { kind: "oaep", kid: value.slice(0, dot), wrap: value.slice(dot + 1) };
   }
+  if (scheme === "fleet-2") {
+    return { kind: "ticket", token: value };
+  }
   if (scheme === "bearer") {
     return { kind: "bearer", token: value };
   }
